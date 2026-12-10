@@ -1,0 +1,51 @@
+{
+  "name": "Hello World",
+  "id": "hello_world",
+  "id_plugin": "hello_world",
+  "desc": "A minimal example plugin that demonstrates a plugin page and SPA route.",
+  "version": "1.0.0",
+  "dependencies": {},
+  "optionalDependencies": {},
+  "permissions": [
+    "ui",
+    "routes",
+    "i18n"
+  ],
+  "runtime": "sandbox-worker-v1",
+  "entry": "./app.js",
+  "ui": "./index.html",
+  "route": "../../routes/hello_world/route.js",
+  "i18n": "../../i18n/hello_world/locale/",
+  "installedFiles": [
+    "plugins/custom/hello_world/app.js",
+    "plugins/custom/hello_world/index.html",
+    "plugins/i18n/hello_world/locale/en.json",
+    "plugins/i18n/hello_world/locale/vi.json",
+    "plugins/routes/hello_world/route.js"
+  ],
+  "installedDirectories": [
+    "plugins/custom/hello_world",
+    "plugins/i18n/hello_world",
+    "plugins/i18n/hello_world/locale",
+    "plugins/routes/hello_world"
+  ],
+  "sourceTargets": {},
+  "routeTarget": "plugins/routes/hello_world/route.js",
+  "entryTarget": "plugins/custom/hello_world/app.js",
+  "uiTarget": "plugins/custom/hello_world/index.html",
+  "overrideEntryTarget": null,
+  "overrideModuleDirectory": "",
+  "localeFiles": [
+    "plugins/i18n/hello_world/locale/en.json",
+    "plugins/i18n/hello_world/locale/vi.json"
+  ],
+  "moduleFolders": [],
+  "grantedPermissions": [],
+  "enabled": false,
+  "state": "DISABLED",
+  "error": "",
+  "activationApproved": false,
+  "manuallyPlaced": true,
+  "installedAt": "2026-12-10T17:03:06.732Z",
+  "updatedAt": "2026-12-10T17:03:06.732Z"
+}

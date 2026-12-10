@@ -1,0 +1,16 @@
+{
+  "name": "Unapproved plugin",
+  "id_plugin": "unapproved_plugin",
+  "desc": "",
+  "version": "1.0.0",
+  "runtime": "sandbox-worker-v1",
+  "entryTarget": "plugins/custom/sample/unapproved_plugin/entry.js",
+  "installedFiles": [],
+  "dependencies": {},
+  "optionalDependencies": {},
+  "permissions": [],
+  "grantedPermissions": [],
+  "enabled": false,
+  "state": "DISABLED",
+  "activationApproved": false
+}

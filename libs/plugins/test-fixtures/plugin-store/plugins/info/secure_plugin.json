@@ -1,0 +1,16 @@
+{
+  "name": "Secure plugin",
+  "id_plugin": "secure_plugin",
+  "desc": "",
+  "version": "1.0.0",
+  "runtime": "sandbox-worker-v1",
+  "entryTarget": "plugins/custom/sample/secure_plugin/entry.JS",
+  "installedFiles": [],
+  "dependencies": {},
+  "optionalDependencies": {},
+  "permissions": [],
+  "grantedPermissions": [],
+  "enabled": false,
+  "state": "LOADING",
+  "activationApproved": true
+}

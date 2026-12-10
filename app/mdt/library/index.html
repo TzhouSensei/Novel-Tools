@@ -63,7 +63,8 @@
                 font-size: var(--nt-text-base);
                 font-weight: 550;
                 font-family: var(--nt-font-sans);
-                transition: background var(--nt-transition-fast),
+                transition:
+                    background var(--nt-transition-fast),
                     border-color var(--nt-transition-fast),
                     color var(--nt-transition-fast),
                     box-shadow var(--nt-transition-fast);
@@ -79,8 +80,14 @@
             }
 
             .btn-primary:hover {
-                background: var(--nt-primary-hover, var(--primary-hover, #1658c7));
-                border-color: var(--nt-primary-hover, var(--primary-hover, #1658c7));
+                background: var(
+                    --nt-primary-hover,
+                    var(--primary-hover, #1658c7)
+                );
+                border-color: var(
+                    --nt-primary-hover,
+                    var(--primary-hover, #1658c7)
+                );
             }
 
             .btn-danger {
@@ -113,19 +120,11 @@
 
             .upload-btn-wrapper {
                 position: relative;
-                overflow: hidden;
                 display: inline-block;
             }
 
             .upload-btn-wrapper input[type="file"] {
-                font-size: 100px;
-                position: absolute;
-                left: 0;
-                top: 0;
-                opacity: 0;
-                cursor: pointer;
-                width: 100%;
-                height: 100%;
+                display: none;
             }
 
             .search-input {
@@ -236,7 +235,6 @@
                 font-size: 14px;
                 transition: 0.2s;
             }
-
             .btn-edit {
                 background: var(--read-bg);
                 color: var(--text);
@@ -251,6 +249,10 @@
 
             .btn-edit:hover {
                 background: var(--hover-bg);
+            }
+            .btn-edit:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
             }
 
             .btn-delete-story {
@@ -410,6 +412,33 @@
                 font-size: 13px;
                 color: var(--text-muted, #666);
             }
+            .library-import-overlay {
+                z-index: 10001;
+            }
+            .library-import-dialog {
+                width: min(440px, 100%);
+                padding: 24px;
+                border: 1px solid var(--border);
+                border-radius: 14px;
+                background: var(--card-bg);
+                color: var(--text);
+                box-shadow: var(--shadow-lg);
+            }
+            .library-import-actions {
+                display: grid;
+                gap: 10px;
+                margin-top: 20px;
+            }
+            .library-import-actions button {
+                padding: 12px 14px;
+                border: 1px solid var(--border);
+                border-radius: 9px;
+                background: var(--card-bg);
+                color: var(--text);
+                font: inherit;
+                text-align: left;
+                cursor: pointer;
+            }
 
             .epub-tools-grid {
                 display: grid;
@@ -478,6 +507,8 @@
                     opacity 1s ease,
                     transform 1s cubic-bezier(0.22, 1, 0.36, 1);
                 will-change: transform, opacity;
+                text-wrap: wrap;
+                white-space: pre-wrap;
             }
             .fade-line.show {
                 opacity: 1;
@@ -549,6 +580,7 @@
                     <div class="upload-btn-wrapper">
                         <button
                             class="btn btn-primary"
+                            id="library-add-button"
                             data-i18n="mdt.library.import"
                         >
                             ➕ Import truyện
@@ -658,6 +690,7 @@
                         >
                     </button>
                 </div>
+
                 <div class="modal-actions">
                     <button
                         id="epub-tools-close"
@@ -669,7 +702,29 @@
                 </div>
             </div>
         </div>
-
+        <div
+            id="library-import-overlay"
+            class="modal-overlay library-import-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="library-import-title"
+        >
+            <div class="library-import-dialog">
+                <h3 id="library-import-title">Thêm truyện vào thư viện</h3>
+                <p>Chọn cách thêm file TXT từ máy của bạn.</p>
+                <div class="library-import-actions">
+                    <button type="button" data-library-mode="link">
+                        Mở từ máy — giữ liên kết tới file gốc
+                    </button>
+                    <button type="button" data-library-mode="import">
+                        Import — sao chép truyện vào ứng dụng
+                    </button>
+                    <button type="button" class="library-import-cancel">
+                        Hủy
+                    </button>
+                </div>
+            </div>
+        </div>
         <div id="toast" class="toast"></div>
 
         <noscript>
@@ -680,57 +735,13 @@
         </noscript>
 
         <script src="../../../libs/i18n/i18n.js"></script>
+        <script src="../../../libs/capacitor/native-bridge.js"></script>
+        <script src="../../../libs/local-files.js"></script>
         <script src="../../../libs/theme/theme.js"></script>
         <script src="./shared/mdt-parser.js"></script>
         <script src="./shared/mdt-db.js"></script>
         <script src="./library.js"></script>
-        <script src="introscr.js"></script>
-        <script>
-            (function () {
-                var overlay = document.getElementById("epub-tools-overlay");
-                var openBtn = document.getElementById("epub-tools-btn");
-                if (!overlay || !openBtn) return;
-
-                function openOverlay() {
-                    overlay.classList.add("show");
-                }
-
-                function closeOverlay() {
-                    overlay.classList.remove("show");
-                }
-
-                openBtn.addEventListener("click", openOverlay);
-
-                var closeBtn = document.getElementById("epub-tools-close");
-                if (closeBtn) closeBtn.addEventListener("click", closeOverlay);
-
-                overlay.addEventListener("click", function (e) {
-                    if (e.target === overlay) closeOverlay();
-                });
-
-                document.addEventListener("keydown", function (e) {
-                    if (e.key === "Escape") closeOverlay();
-                });
-
-                var cards = overlay.querySelectorAll("[data-goto]");
-                for (var i = 0; i < cards.length; i++) {
-                    cards[i].addEventListener("click", function () {
-                        window.location.href = this.getAttribute("data-goto");
-                    });
-                }
-            })();
-        </script>
-        <script>
-            let uiVisible = false;
-            document.addEventListener("click", function (e) {
-                if (window.innerWidth > 600) return;
-                uiVisible = !uiVisible;
-                if (uiVisible) {
-                    document.body.classList.add("ui-visible");
-                } else {
-                    document.body.classList.remove("ui-visible");
-                }
-            });
-        </script>
+        <script type="module" src="./introscr.js"></script>
+        <script src="./epub_creation_btn.js"></script>
     </body>
 </html>

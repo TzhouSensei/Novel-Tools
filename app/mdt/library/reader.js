@@ -40,7 +40,16 @@
             return;
         }
 
-        currentChapters = await mdtGetChapters(bookId);
+        try {
+            currentChapters = await mdtGetBookChapters(bookId);
+        } catch (error) {
+            console.error("Could not read the linked MDT file:", error);
+            toast(
+                tFn("mdt.library.import_error", "Không thể mở file đã liên kết: ") +
+                    error.message,
+            );
+            return;
+        }
 
         document.getElementById("story-title").textContent =
             currentBook.title || "";

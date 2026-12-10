@@ -601,6 +601,24 @@ function cleanAndOptimizeHtml(rawHtml, title, lang = "vi", parseConfig = null) {
 <head>
     <title>${title}</title>
     <meta charset="utf-8" />
+    <style type="text/css">
+        body { font-family: serif; line-height: 1.6; }
+        p { white-space: pre-wrap; text-align: justify; text-indent: 2em; line-height: 1.6; margin: 0.5em 0; }
+        strong, b { font-weight: 700; }
+        em, i { font-style: italic; }
+        u { text-decoration: underline; }
+        s, strike, del { text-decoration: line-through; }
+        .creator-inline-bold { font-weight: 700; }
+        .creator-inline-italic { font-style: italic; }
+        .creator-inline-underline { text-decoration-line: underline; }
+        .creator-inline-strike { text-decoration-line: line-through; }
+        .creator-inline-underline.creator-inline-strike { text-decoration-line: underline line-through; }
+        blockquote { margin: 1em 2em; padding-left: 1em; border-left: 2px solid #888; }
+        img, video { max-width: 100%; height: auto; }
+        audio { max-width: 100%; }
+        ul, ol { padding-left: 2em; }
+        a { text-decoration: underline; }
+    </style>
 </head>
 <body>
         ${finalBodyContent}

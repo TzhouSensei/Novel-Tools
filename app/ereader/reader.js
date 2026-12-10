@@ -105,45 +105,56 @@ setupGlobalInteractions();
 updateFontScale(100);
 window.addEventListener("DOMContentLoaded", async () => {
     const localBookId = localStorage.getItem("selected_local_book_id");
-    if (!localBookId) {
-        window.location.href = "index.html";
-        return;
-    }
     if (localBookId) {
         localStorage.removeItem("selected_local_book_id");
         document.getElementById("book-title").innerText =
             "Đang lấy sách từ thư viện cục bộ...";
         clearI18n(document.getElementById("book-title"));
         try {
-            const DB_NAME = "EpubReaderLocalDB";
-            const request = indexedDB.open(DB_NAME, 2);
-            request.onsuccess = function (e) {
-                const db = e.target.result;
+            let bookRecord = JSON.parse(
+                localStorage.getItem("ereader_book_shortcuts") || "[]",
+            ).find((book) => book.id === localBookId);
+            if (!bookRecord) {
+                const dbRequest = indexedDB.open(DB_NAME, 2);
+                const db = await new Promise((resolve, reject) => {
+                    dbRequest.onsuccess = () => resolve(dbRequest.result);
+                    dbRequest.onerror = () => reject(dbRequest.error);
+                });
                 const transaction = db.transaction("bookshelf", "readonly");
-                const store = transaction.objectStore("bookshelf");
-                const getReq = store.get(localBookId);
-                getReq.onsuccess = async function () {
-                    const bookRecord = getReq.result;
-                    if (bookRecord && bookRecord.fileBlob) {
-                        console.log(
-                            "Tìm thấy sách cục bộ, đang nạp vào pipeline giải nén cũ...",
-                        );
-                        const mockEvent = {
-                            target: {
-                                files: [bookRecord.fileBlob],
-                            },
-                        };
-                        await handleFileSelect(mockEvent);
-                        requestAnimationFrame(() => {
-                            recalculatePagination();
-                        });
-                    }
-                };
-            };
+                const getRequest = transaction
+                    .objectStore("bookshelf")
+                    .get(localBookId);
+                bookRecord = await new Promise((resolve, reject) => {
+                    getRequest.onsuccess = () => resolve(getRequest.result);
+                    getRequest.onerror = () => reject(getRequest.error);
+                });
+            }
+            if (!bookRecord) throw new Error("Book not found in the library.");
+            const file = bookRecord.fileBlob || await localFileAccess.read(bookRecord);
+            await handleFileSelect({
+                target: { files: [file] },
+                bookId: localBookId,
+            });
+            requestAnimationFrame(() => recalculatePagination());
         } catch (err) {
             console.error("Không thể tự động tải sách từ Library:", err);
+            alert(`Không thể mở sách đã liên kết: ${err.message}`);
         }
     }
+});
+window.addEventListener("message", (event) => {
+    if (
+        event.source !== window.parent ||
+        event.origin !== window.location.origin ||
+        event.data?.action !== "open-epub-file" ||
+        !(event.data.file instanceof File)
+    ) {
+        return;
+    }
+
+    handleFileSelect({ target: { files: [event.data.file] } }).then(() => {
+        requestAnimationFrame(() => recalculatePagination());
+    });
 });
 
 function cleanupListeners() {
@@ -187,6 +198,7 @@ async function handleFileSelect(e) {
         const opfStr = await state.zip.file(state.opfPath).async("string");
         const opfDoc = parser.parseFromString(opfStr, "text/xml");
         parseMetadata(opfDoc);
+        if (e.bookId) state.bookId = e.bookId;
         await loadCoverImage(opfDoc);
         parseManifestAndSpine(opfDoc);
         if (state.tocFile) {

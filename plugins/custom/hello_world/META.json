@@ -1,0 +1,13 @@
+{
+    "name": "Hello World",
+    "id": "hello_world",
+    "id_plugin": "hello_world",
+    "desc": "A minimal example plugin that demonstrates a plugin page and SPA route.",
+    "version": "1.0.0",
+    "runtime": "sandbox-worker-v1",
+    "entry": "./app.js",
+    "ui": "./index.html",
+    "route": "../../routes/hello_world/route.js",
+    "i18n": "../../i18n/hello_world/locale/",
+    "permissions": ["ui", "routes", "i18n"]
+}

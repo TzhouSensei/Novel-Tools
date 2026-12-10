@@ -1,3 +1,6 @@
+import { createOverrideable } from "../../../plugins/override/override.js";
+import { pluginBridge } from "../../../plugins/override/override.bridge.js";
+
 window.addEventListener("DOMContentLoaded", () => {
     const introContainer = document.getElementById("chuy");
     const title = document.querySelector("h2");
@@ -59,7 +62,7 @@ function hideIntro() {
     );
 }
 
-function showIntro() {
+const showIntro = createOverrideable(function showIntro() {
     const intro = document.getElementById("chuy");
     const title = document.querySelector("h2");
     if (!intro || !title) return;
@@ -75,4 +78,10 @@ function showIntro() {
             el.classList.add("show");
         }, i * 90);
     });
-}
+});
+
+pluginBridge
+    .connect(import.meta.url, { showIntro })
+    .catch((error) =>
+        console.error("Unable to load MDT library plugins.", error),
+    );

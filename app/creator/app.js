@@ -1,9 +1,35 @@
-﻿const capacitorFile = (() => {
+function isCreatorNativePlatform() {
+    try {
+        return (
+            typeof Capacitor !== "undefined" &&
+            typeof Capacitor.isNativePlatform === "function" &&
+            Capacitor.isNativePlatform()
+        );
+    } catch (error) {
+        return false;
+    }
+}
+
+const capacitorFile = (() => {
+    const bridge = () =>
+        typeof nativeBridge !== "undefined" ? nativeBridge : null;
     return {
-        canPick: () => nativeBridge.canPick(),
-        pickFile: async (options = {}) => nativeBridge.pickFile(options),
-        downloadFile: async (blob, name) =>
-            nativeBridge.downloadFile(blob, name),
+        // Browser and Electron must keep the browser's native file input.
+        // Only intercept it when this is a real Capacitor native runtime.
+        canPick: () =>
+            isCreatorNativePlatform() &&
+            !!bridge()?.canPick?.() &&
+            !!bridge()?.pickFile,
+        pickFile: async (options = {}) => {
+            const native = bridge();
+            if (!isCreatorNativePlatform() || !native?.pickFile) return null;
+            return native.pickFile(options);
+        },
+        downloadFile: async (blob, name) => {
+            const native = bridge();
+            if (!native?.downloadFile) return false;
+            return native.downloadFile(blob, name);
+        },
     };
 })();
 document.addEventListener("click", async (event) => {
@@ -15,19 +41,26 @@ document.addEventListener("click", async (event) => {
     )
         return;
     event.preventDefault();
-    const file = await capacitorFile.pickFile({
-        types: input.accept ? input.accept.split(",") : undefined,
-    });
-    if (!file) return;
-    const transfer = new DataTransfer();
-    transfer.items.add(file);
-    input.files = transfer.files;
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+    try {
+        const file = await capacitorFile.pickFile({
+            types: input.accept ? input.accept.split(",") : undefined,
+        });
+        if (!file) return;
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    } catch (error) {
+        console.error("Native file picker failed:", error);
+        // Do not leave a file input unusable if the native picker fails.
+        input.click();
+    }
 });
 
 const DB_NAME = "StoryStudioDB",
-    DB_VERSION = 1,
-    STORE = "books";
+    DB_VERSION = 2,
+    STORE = "books",
+    MEDIA_STORE = "creatorMedia";
 let db,
     state = {
         view: "dashboard",
@@ -362,7 +395,10 @@ const ITEM_TAB_DEFS = [
     { v: "others", k: "creator.itemcat.others", f: "Others", others: true },
 ];
 const ITEM_CATEGORY_TABS = ITEM_TAB_DEFS.filter((d) => !!d.tag);
-const normTagKey = (t) => String(t ?? "").trim().toLowerCase();
+const normTagKey = (t) =>
+    String(t ?? "")
+        .trim()
+        .toLowerCase();
 function csvValues(value) {
     return String(value ?? "")
         .split(/[,;]/)
@@ -474,6 +510,15 @@ function openDB() {
                 const st = d.createObjectStore(STORE, { keyPath: "id" });
                 st.createIndex("updatedAt", "updatedAt");
             }
+            if (!d.objectStoreNames.contains(MEDIA_STORE)) {
+                const mediaStore = d.createObjectStore(MEDIA_STORE, {
+                    keyPath: "id",
+                });
+                mediaStore.createIndex("bookId", "bookId");
+                mediaStore.createIndex("bookPath", ["bookId", "path"], {
+                    unique: true,
+                });
+            }
         };
 
         r.onsuccess = (e) => {
@@ -531,14 +576,146 @@ async function deleteBook(id) {
     const database = await openDB();
 
     return new Promise((res, rej) => {
-        const r = database
-            .transaction(STORE, "readwrite")
-            .objectStore(STORE)
-            .delete(id);
-
-        r.onsuccess = () => res();
-        r.onerror = () => rej(r.error);
+        const transaction = database.transaction(
+            [STORE, MEDIA_STORE],
+            "readwrite",
+        );
+        transaction.objectStore(STORE).delete(id);
+        const request = transaction
+            .objectStore(MEDIA_STORE)
+            .index("bookId")
+            .openCursor(IDBKeyRange.only(id));
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (cursor) {
+                cursor.delete();
+                cursor.continue();
+            }
+        };
+        transaction.oncomplete = () => res();
+        transaction.onerror = () => rej(transaction.error);
+        transaction.onabort = () => rej(transaction.error);
     });
+}
+async function putCreatorMediaRecord(record) {
+    const database = await openDB();
+    return new Promise((resolve, reject) => {
+        const request = database
+            .transaction(MEDIA_STORE, "readwrite")
+            .objectStore(MEDIA_STORE)
+            .put(record);
+        request.onsuccess = () => resolve(record);
+        request.onerror = () => reject(request.error);
+    });
+}
+async function listCreatorMedia(bookId) {
+    const database = await openDB();
+    return new Promise((resolve, reject) => {
+        const request = database
+            .transaction(MEDIA_STORE)
+            .objectStore(MEDIA_STORE)
+            .index("bookId")
+            .getAll(IDBKeyRange.only(bookId));
+        request.onsuccess = () => resolve(request.result || []);
+        request.onerror = () => reject(request.error);
+    });
+}
+async function getCreatorMedia(bookId, path) {
+    const database = await openDB();
+    return new Promise((resolve, reject) => {
+        const request = database
+            .transaction(MEDIA_STORE)
+            .objectStore(MEDIA_STORE)
+            .index("bookPath")
+            .get([bookId, path]);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error);
+    });
+}
+function creatorMediaKind(file) {
+    const type = String(file.type || "").toLowerCase();
+    if (type.startsWith("image/")) return "image";
+    if (type.startsWith("audio/")) return "audio";
+    if (type.startsWith("video/")) return "video";
+    const extension = String(file.name || "")
+        .split(".")
+        .pop()
+        .toLowerCase();
+    if (/^(png|jpe?g|gif|webp|svg|avif|bmp)$/.test(extension)) return "image";
+    if (/^(mp3|m4a|aac|ogg|wav|flac)$/.test(extension)) return "audio";
+    if (/^(mp4|webm|mov|mkv|ogv|m4v)$/.test(extension)) return "video";
+    throw new Error(
+        tFn("creator.editor.media_type_error", "Unsupported media type"),
+    );
+}
+async function saveCreatorChapterMedia(bookId, file) {
+    const kind = creatorMediaKind(file);
+    const extension =
+        (String(file.name || "").match(/\.([a-z0-9]+)$/i) || [])[1] ||
+        (kind === "image" ? "png" : kind === "audio" ? "mp3" : "mp4");
+    const id = uid();
+    const path = "./media/" + id + "." + extension.toLowerCase();
+    const record = {
+        id,
+        bookId,
+        path,
+        mime: file.type || kind + "/*",
+        kind,
+        name: file.name || id,
+        blob: file,
+        createdAt: now(),
+    };
+    await putCreatorMediaRecord(record);
+    return { id, path, kind, mime: record.mime };
+}
+async function resolveCreatorChapterMedia(bookId, path) {
+    if (!String(path || "").startsWith("./media/")) return path;
+    const record = await getCreatorMedia(bookId, path);
+    return record ? URL.createObjectURL(record.blob) : "";
+}
+function creatorBlobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
+}
+async function creatorLoadMediaDataUrls(bookId) {
+    const records = await listCreatorMedia(bookId);
+    const dataUrls = new Map();
+    for (const record of records)
+        dataUrls.set(record.path, await creatorBlobToDataUrl(record.blob));
+    return dataUrls;
+}
+async function creatorChapterHTMLForDocument(
+    bookId,
+    markup,
+    mediaDataUrls = null,
+) {
+    const dataUrls = mediaDataUrls || (await creatorLoadMediaDataUrls(bookId));
+    return CreatorChapterEditor.renderMarkup(markup, {
+        mediaSrc: (source) => dataUrls.get(source) || source,
+    });
+}
+function creatorRelativeMediaPath(chapterPath, source) {
+    if (!String(source || "").startsWith("./media/")) return source;
+    const target = source.replace(/^\.\//, "");
+    const base = String(chapterPath || "")
+        .split("/")
+        .slice(0, -1)
+        .filter(Boolean);
+    const targetParts = target.split("/").filter(Boolean);
+    let shared = 0;
+    while (
+        shared < base.length &&
+        shared < targetParts.length &&
+        base[shared] === targetParts[shared]
+    )
+        shared++;
+    return (
+        "../".repeat(base.length - shared) + targetParts.slice(shared).join("/")
+    );
 }
 
 function toast(msg) {
@@ -715,7 +892,13 @@ async function manageHTML() {
         ["definitions", tFn("creator.tab.definitions", "Định nghĩa")],
         ["systems", tFn("creator.tab.systems", "Hệ thống / Stats")],
         ["relations", tFn("creator.tab.relations", "Mối quan hệ")],
-        ["settings", tFn("creator.tab.settings", "Cài đặt hiển thị")],
+        [
+            "settings",
+            tFn(
+                "creator.tab.settings",
+                tFn("creator.sys.display_settings", "Cài đặt hiển thị"),
+            ),
+        ],
         ["export", tFn("creator.tab.export", "Xuất truyện")],
     ].filter(
         ([k]) =>
@@ -817,7 +1000,7 @@ function daiCuongSectionHTML(b) {
                 d,
                 i,
             ) => `<div class="card dai-cuong-row" data-dragrow="${d.id}" data-daicuong-id="${d.id}">
-                <span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", "Kéo để di chuyển thứ tự")}">⁝⁝</span>
+                <span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", tFn("creator.timeline.drag_hint", "Kéo để di chuyển thứ tự"))}">⁝⁝</span>
                 <div class="dai-cuong-body">
                     <input type="text" class="dai-cuong-name-input" data-daicuong-name="${d.id}" value="${esc(d.name || "")}" placeholder="${tFn("creator.daiCuong.name_ph", "VD: Phần mở đầu, Hồi 1...")}" aria-label="${tFn("creator.daiCuong.name", "Tên đại cương")}">
                     <textarea class="dai-cuong-content-input" data-daicuong-content="${d.id}" rows="8" placeholder="${tFn("creator.daiCuong.content_ph", "Nhập nội dung đại cương...")}" aria-label="${tFn("creator.daiCuong.content", "Nội dung")}">${esc(d.content || "")}</textarea>
@@ -911,25 +1094,25 @@ function arcCard(b, a) {
             .map((c) => {
                 if (c.kind === "chapter") {
                     const ch = b.chapters.find((x) => x.id === c.ref);
-                    return `<div class="arc-child"><span class="badge">${tFn("creator.unit.chapter_prefix", "Chương")}</span><button type="button" class="linklike" data-viewchapter="${c.ref}">${esc(ch ? `${tFn("creator.unit.chapter_prefix", "Chương")} ${ch.number}: ${ch.title || tFn("creator.ch.untitled", "Không tiêu đề")}` : tFn("creator.arc.miss_ch", "(chương không tồn tại)"))}</button><button type="button" class="btn small ghost" data-unlinkchild="${a.id}" data-ref="${c.id}" title="${tFn("creator.arc.unlink", "Gỡ")}">${tFn("creator.arc.unlink", "Gỡ")}</button></div>`;
+                    return `<div class="arc-child"><span class="badge">${tFn("creator.unit.chapter_prefix", "Chương")}</span><button type="button" class="linklike" data-viewchapter="${c.ref}">${esc(ch ? `${tFn("creator.unit.chapter_prefix", "Chương")} ${ch.number}: ${ch.title || tFn("creator.ch.untitled", "Không tiêu đề")}` : tFn("creator.arc.miss_ch", "(chương không tồn tại)"))}</button><button type="button" class="btn small ghost" data-unlinkchild="${a.id}" data-ref="${c.id}" title="${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}">${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}</button></div>`;
                 }
                 const sub = b.arcs.find((x) => x.id === c.ref);
-                return `<div class="arc-child"><span class="badge">Arc</span><button type="button" class="linklike" data-editarc="${c.ref}">${esc(sub ? sub.title || tFn("creator.noname", "Không tên") : tFn("creator.arc.miss_arc", "(arc không tồn tại)"))}</button><button type="button" class="btn small ghost" data-unlinkchild="${a.id}" data-ref="${c.id}" title="${tFn("creator.arc.unlink", "Gỡ")}">${tFn("creator.arc.unlink", "Gỡ")}</button></div>`;
+                return `<div class="arc-child"><span class="badge">${tFn("creator.tl.prefix_arc", "Arc")}</span><button type="button" class="linklike" data-editarc="${c.ref}">${esc(sub ? sub.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")) : tFn("creator.arc.miss_arc", "(arc không tồn tại)"))}</button><button type="button" class="btn small ghost" data-unlinkchild="${a.id}" data-ref="${c.id}" title="${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}">${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}</button></div>`;
             })
             .join("") ||
-        `<div class="muted">${tFn("creator.arc.children_empty", "Chưa chứa chương hoặc arc nào.")}</div>`;
+        `<div class="muted">${tFn("creator.arc.children_empty", tFn("creator.timeline.empty", "Chưa chứa chương hoặc arc nào."))}</div>`;
     const tlRows =
         tl
             .map(
                 (t) =>
-                    `<div class="arc-child" data-dragrow="${t.id}"><span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", "Kéo để di chuyển thứ tự")}">⁝⁝</span><span class="badge">${esc(t.time || "—")}</span><span class="tl-text">${esc(t.text || "")}</span><button type="button" class="btn small ghost" data-edittimeline="${t.id}">${tFn("creator.ch.edit", "Sửa")}</button><button type="button" class="btn small danger" data-deltimeline="${t.id}">${tFn("creator.ch.delete", "Xóa")}</button></div>`,
+                    `<div class="arc-child" data-dragrow="${t.id}"><span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", tFn("creator.timeline.drag_hint", "Kéo để di chuyển thứ tự"))}">⁝⁝</span><span class="badge">${esc(t.time || "—")}</span><span class="tl-text">${esc(t.text || "")}</span><button type="button" class="btn small ghost" data-edittimeline="${t.id}">${tFn("creator.ch.edit", "Sửa")}</button><button type="button" class="btn small danger" data-deltimeline="${t.id}">${tFn("creator.ch.delete", "Xóa")}</button></div>`,
             )
             .join("") ||
         `<div class="muted">${tFn("creator.arc.tl_empty", "Chưa có mốc timeline nào.")}</div>`;
     const tlSection = tlHidden
         ? ""
         : `<div><h4>${tFn("creator.sub.timeline", "Timeline")} (${tl.length})</h4><div class="arc-children" data-draglist="timeline">${tlRows}</div><div class="actions"><button type="button" class="btn small secondary" data-addtimeline="${a.id}">${tFn("creator.arc.add_tl", "＋ Thêm timeline cho arc này")}</button></div></div>`;
-    return `<div class="card entity-card collapsible arc-card ent-row" data-entrow data-search="${esc(String(a.title || "").toLowerCase())}"><div class="entity-head"><h3>${esc(a.title || tFn("creator.noname", "Không tên"))}</h3><div class="meta">${badges}</div></div><div class="entity-collapse"><div class="entity-collapse-inner"><div><h4>${tFn("creator.form.desc", "Mô tả")}</h4><div class="muted">${esc(a.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div></div><div><h4>${tFn("creator.arc.children", "Chương / Arc con")} (${children.length})</h4><div class="arc-children">${childRows}</div><div class="actions"><button type="button" class="btn small secondary" data-addchild="chapter" data-id="${a.id}">${tFn("creator.ch.add", "＋ Thêm chương")}</button><button type="button" class="btn small secondary" data-addchild="arc" data-id="${a.id}">${tFn("creator.arc.add_subarc", "＋ Thêm arc con")}</button></div></div>${tlSection}<div class="actions"><button type="button" class="btn small secondary" data-editarc="${a.id}">${tFn("creator.arc.edit", "Sửa arc")}</button><button type="button" class="btn small danger" data-delarc="${a.id}">${tFn("creator.arc.delete", "Xóa arc")}</button></div></div></div></div>`;
+    return `<div class="card entity-card collapsible arc-card ent-row" data-entrow data-search="${esc(String(a.title || "").toLowerCase())}"><div class="entity-head"><h3>${esc(a.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3><div class="meta">${badges}</div></div><div class="entity-collapse"><div class="entity-collapse-inner"><div><h4>${tFn("creator.form.desc", "Mô tả")}</h4><div class="muted">${esc(a.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div></div><div><h4>${tFn("creator.arc.children", "Chương / Arc con")} (${children.length})</h4><div class="arc-children">${childRows}</div><div class="actions"><button type="button" class="btn small secondary" data-addchild="chapter" data-id="${a.id}">${tFn("creator.ch.add", "＋ Thêm chương")}</button><button type="button" class="btn small secondary" data-addchild="arc" data-id="${a.id}">${tFn("creator.arc.add_subarc", "＋ Thêm arc con")}</button></div></div>${tlSection}<div class="actions"><button type="button" class="btn small secondary" data-editarc="${a.id}">${tFn("creator.arc.edit", "Sửa arc")}</button><button type="button" class="btn small danger" data-delarc="${a.id}">${tFn("creator.arc.delete", "Xóa arc")}</button></div></div></div></div>`;
 }
 function descendantArcIds(b, arcId) {
     const out = new Set([arcId]);
@@ -977,9 +1160,7 @@ function timelineHTML(b) {
         "Tìm theo nội dung / cột mốc / áp dụng cho...",
     );
     const rows =
-        entries
-            .map((t) => dragRowHTML(timelineCard(b, t), t.id))
-            .join("") ||
+        entries.map((t) => dragRowHTML(timelineCard(b, t), t.id)).join("") ||
         `<div class="card empty" style="grid-column:1/-1"><strong>${tFn("creator.tl.empty", "Chưa có timeline nào.")}</strong>${tFn("creator.tl.empty_hint", "Thêm mốc thời gian cho chương hoặc arc.")}</div>`;
     return `<div class="toolbar"><div class="muted">${entries.length} ${tFn("creator.tl.count", "mốc thời gian")}</div><input class="ent-search" type="search" data-entsearch placeholder="${esc(searchPh)}" aria-label="${esc(searchPh)}"><button class="btn primary" id="addTimeline">${tFn("creator.tl.add", "＋ Thêm timeline")}</button></div><div class="grid cards" data-draglist="timeline">${rows}${entries.length ? `<div class="ent-nomatch" hidden>${tFn("creator.ent.no_result", "Không tìm thấy kết quả nào.")}</div>` : ""}</div>`;
 }
@@ -987,7 +1168,11 @@ function timelineCard(b, t) {
     const targetLabel = esc(timelineTargetLabel(b, t));
     const search = esc(
         String(
-            (t.text || "") + " " + (t.time || "") + " " + timelineTargetLabel(b, t),
+            (t.text || "") +
+                " " +
+                (t.time || "") +
+                " " +
+                timelineTargetLabel(b, t),
         ).toLowerCase(),
     );
     return `<div class="card entity-card collapsible ent-row" data-entrow data-search="${search}"><div class="entity-head"><h3>${esc(t.time || "—")}</h3><div class="meta"><span class="badge">${targetLabel}</span></div></div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="tl-hover"><div class="tl-hover-row"><span class="tl-hover-label">${tFn("creator.tl.time", "Thời gian / Cột mốc")}</span><div class="tl-hover-value tl-hover-pre">${esc(t.time || "—")}</div></div><div class="tl-hover-row"><span class="tl-hover-label">${tFn("creator.tl.target", "Áp dụng cho")}</span><div class="tl-hover-value">${targetLabel}</div></div><div class="tl-hover-row"><span class="tl-hover-label">${tFn("creator.tl.text", "Nội dung")}</span><div class="tl-hover-value tl-hover-pre">${esc(t.text || "—")}</div></div></div><div class="actions"><button type="button" class="btn small secondary" data-edittimeline="${t.id}">${tFn("creator.ch.edit", "Sửa")}</button><button type="button" class="btn small danger" data-deltimeline="${t.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
@@ -1001,7 +1186,7 @@ function timelineTargetLabel(b, t) {
     }
     const a = b.arcs.find((x) => x.id === t.ref);
     return a
-        ? `${tFn("creator.tl.prefix_arc", "Arc: ")}${a.title || tFn("creator.noname", "Không tên")}`
+        ? `${tFn("creator.tl.prefix_arc", "Arc: ")}${a.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên"))}`
         : tFn("creator.arc.miss_arc", "(arc không tồn tại)");
 }
 function chaptersHTML(b) {
@@ -1013,17 +1198,224 @@ function chaptersHTML(b) {
     );
     const chapterSort = entSortMode("chapters");
     const totalWords = chapters.reduce((n, c) => n + wordCount(c.content), 0);
-    const searchPh = tFn("creator.ch.search_ph", "Tìm theo tên / nội dung / ghi chú...");
-    return `<div class="toolbar"><div class="muted">${chapters.length} ${tFn("creator.unit.chapter", "chương")} · ${totalWords.toLocaleString(localeTag())} ${tFn("creator.unit.word", "từ")}</div><input class="ent-search" type="search" data-entsearch placeholder="${esc(searchPh)}" aria-label="${esc(searchPh)}">${entSortControlHTML("chapters")}<div class="actions"><button class="btn small danger" id="deleteSelectedChapters" disabled>${tFn("creator.ch.del_sel", "Xóa đã chọn")}</button><button class="btn primary" data-add="chapter">${tFn("creator.ch.add", "＋ Thêm chương")}</button></div></div><div class="card" style="padding:5px"><table class="table"><thead><tr><th class="col-drag"></th><th class="col-chk"><input type="checkbox" id="chkAll" aria-label="${tFn("creator.ch.sel_all", "Chọn tất cả chương")}"></th><th>#</th><th>${tFn("creator.ch.col_title", "Tiêu đề")}</th><th>${tFn("creator.ch.col_words", "Số từ")}</th><th>${tFn("creator.ch.col_updated", "Cập nhật")}</th><th></th></tr></thead><tbody class="${chapterSort !== "default" ? "drag-lock" : ""}" data-draglist="chapters">${
+    const searchPh = tFn(
+        "creator.ch.search_ph",
+        "Tìm theo tên / nội dung / ghi chú...",
+    );
+    return `<div class="toolbar"><div class="muted">${chapters.length} ${tFn("creator.unit.chapter", "chương")} · ${totalWords.toLocaleString(localeTag())} ${tFn("creator.unit.word", "từ")}</div><input class="ent-search" type="search" data-entsearch placeholder="${esc(searchPh)}" aria-label="${esc(searchPh)}">${entSortControlHTML("chapters")}<div class="actions"><button class="btn small secondary" id="creatorBatchImportBtn">${tFn("creator.ch.batch_import", "📥 Batch Import")}</button><button class="btn small secondary" id="renumberCreatorChapters" ${chapters.length ? "" : "disabled"}>${tFn("creator.ch.renumber", "↻ Đánh số lại")}</button><button class="btn small danger" id="deleteSelectedChapters" disabled>${tFn("creator.ch.del_sel", "Xóa đã chọn")}</button><button class="btn primary" data-add="chapter">${tFn("creator.ch.add", "＋ Thêm chương")}</button></div></div><div class="card" style="padding:5px"><table class="table"><thead><tr><th class="col-drag"></th><th class="col-chk"><input type="checkbox" id="chkAll" aria-label="${tFn("creator.ch.sel_all", "Chọn tất cả chương")}"></th><th>#</th><th>${tFn("creator.ch.col_title", "Tiêu đề")}</th><th>${tFn("creator.ch.col_words", "Số từ")}</th><th>${tFn("creator.ch.col_updated", "Cập nhật")}</th><th></th></tr></thead><tbody class="${chapterSort !== "default" ? "drag-lock" : ""}" data-draglist="chapters">${
         chapters
             .map(
                 (c) =>
-                    `<tr class="ent-row" data-entrow data-search="${esc(String((c.title || "") + " " + (c.content || "") + " " + (c.notes || "")).toLowerCase())}" data-dragrow="${c.id}"><td class="col-drag"><span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", "Kéo để di chuyển thứ tự")}">⁝⁝</span></td><td class="col-chk"><input type="checkbox" data-chk="${c.id}" aria-label="${tFn("creator.ch.sel_one", "Chọn chương")} ${c.number}"></td><td>${c.number}</td><td><div class="chapter-row-title">${esc(c.title || tFn("creator.ch.untitled", "Không tiêu đề"))}</div></td><td class="num">${wordCount(c.content).toLocaleString(localeTag())}</td><td>${new Date(c.updatedAt).toLocaleString(localeTag())}</td><td><div class="actions"><button class="btn small secondary" data-viewchapter="${c.id}">${tFn("creator.ch.view", "Xem")}</button><button class="btn small secondary" data-editentity="chapter" data-id="${c.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="chapter" data-id="${c.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></td></tr>`,
+                    `<tr class="ent-row" data-entrow data-search="${esc(String((c.title || "") + " " + (c.content || "") + " " + (c.notes || "")).toLowerCase())}" data-dragrow="${c.id}"><td class="col-drag"><span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", tFn("creator.timeline.drag_hint", "Kéo để di chuyển thứ tự"))}">⁝⁝</span></td><td class="col-chk"><input type="checkbox" data-chk="${c.id}" aria-label="${tFn("creator.ch.sel_one", "Chọn chương")} ${c.number}"></td><td>${c.number}</td><td><div class="chapter-row-title">${esc(c.title || tFn("creator.ch.untitled", "Không tiêu đề"))}</div></td><td class="num">${wordCount(c.content).toLocaleString(localeTag())}</td><td>${new Date(c.updatedAt).toLocaleString(localeTag())}</td><td><div class="actions"><button class="btn small secondary" data-viewchapter="${c.id}">${tFn("creator.ch.view", "Xem")}</button><button class="btn small secondary" data-editentity="chapter" data-id="${c.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="chapter" data-id="${c.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></td></tr>`,
             )
             .join("") ||
         `<tr><td colspan="7"><div class="empty">${tFn("creator.ch.empty", "Chưa có chương nào.")}</div></td></tr>`
     }</tbody></table></div>${chapters.length ? `<div class="ent-nomatch" hidden>${tFn("creator.ent.no_result", "Không tìm thấy kết quả nào.")}</div>` : ""}`;
 }
+
+function parseCreatorBatchText(content, mode, fallbackTitle) {
+    const source = String(content || "");
+    if (typeof parseMDTText !== "function") return [];
+
+    // Mode 1 is the strict Converter V1 format: explicit <list> structure.
+    // Mode 2 deliberately delegates to MDT Reader's own auto-detection so
+    // imports behave exactly like opening the same TXT in MDT Reader.
+    if (mode === "v1" && !/<list>/i.test(source)) return [];
+    if (mode !== "v1" && mode !== "v2") return [];
+
+    const parsed = parseMDTText(source, fallbackTitle);
+    return Array.isArray(parsed?.chapters)
+        ? parsed.chapters.filter(
+              (chapter) =>
+                  String(chapter.title || "").trim() ||
+                  String(chapter.body || "").trim(),
+          )
+        : [];
+}
+
+async function importCreatorChaptersByMode(files, mode) {
+    const selected = Array.from(files || [])
+        .filter((file) => /\.txt$/i.test(file.name))
+        .sort((a, b) =>
+            a.name.localeCompare(b.name, undefined, {
+                numeric: true,
+                sensitivity: "base",
+            }),
+        );
+    if (!selected.length || !state.bookId) return;
+    const book = await getBook(state.bookId);
+    if (!book) return;
+    book.chapters = Array.isArray(book.chapters) ? book.chapters : [];
+    let nextNumber =
+        book.chapters.reduce(
+            (max, chapter) => Math.max(max, Number(chapter.number) || 0),
+            0,
+        ) + 1;
+    let imported = 0;
+    let skipped = 0;
+    for (const file of selected) {
+        try {
+            const content = await file.text();
+            const chapters = content.trim()
+                ? parseCreatorBatchText(
+                      content,
+                      mode,
+                      file.name.replace(/\.txt$/i, ""),
+                  )
+                : [];
+            if (!chapters.length) {
+                skipped++;
+                continue;
+            }
+            for (const chapter of chapters) {
+                const timestamp = now();
+                book.chapters.push({
+                    id: uid(),
+                    number: nextNumber++,
+                    title: String(
+                        chapter.title || `Chương ${nextNumber - 1}`,
+                    ).trim(),
+                    content: String(chapter.body || ""),
+                    notes: "",
+                    createdAt: timestamp,
+                    updatedAt: timestamp,
+                });
+                imported++;
+            }
+        } catch (error) {
+            skipped++;
+            console.error("Batch import failed:", file.name, error);
+        }
+    }
+    if (!imported) {
+        toast(
+            tFn(
+                "creator.ch.batch_import_empty",
+                "Không tìm thấy chương theo định dạng đã chọn.",
+            ),
+        );
+        return;
+    }
+    book.updatedAt = now();
+    await putBook(book);
+    const modeLabel = mode === "v1" ? "V1" : "MDT Reader";
+    const skippedText = skipped
+        ? ` · ${skipped} ${tFn("creator.ch.batch_import_skipped", "files skipped")}`
+        : "";
+    toast(
+        `${tFn("creator.ch.batch_import_done", "Đã nhập")} ${imported} ${tFn("creator.unit.chapter", "chương")} (${modeLabel})${skippedText}`,
+    );
+    render();
+    saveState();
+}
+
+function openCreatorBatchImportDialog() {
+    const modal = $("#modal");
+    modal.innerHTML = `
+        <div class="modal-card" style="width:min(560px,94vw)">
+            <div class="modal-head">
+                <strong>${tFn("creator.ch.batch_import", "Batch Import")}</strong>
+                <button class="icon-btn" id="creatorBatchImportClose" aria-label="${tFn("creator.common.close", "Close")}">×</button>
+            </div>
+            <div class="modal-body">
+                <p class="muted" style="margin-top:0">${tFn("creator.ch.batch_import_mode_hint", "Choose the chapter detection format that matches the Converter output.")}</p>
+                <div style="display:grid;gap:12px">
+                    <label class="card" style="display:flex;gap:10px;align-items:flex-start;padding:12px;cursor:pointer">
+                        <input type="radio" name="creatorBatchImportMode" value="v1" checked style="margin-top:4px">
+                        <span><strong>${tFn("creator.ch.batch_mode_v1", "Mode 1 — Converter V1")}</strong><small class="muted" style="display:block;margin-top:4px">${tFn("creator.ch.batch_mode_v1_desc", "Read <list> chapters wrapped in braces { }.")}</small></span>
+                    </label>
+                    <label class="card" style="display:flex;gap:10px;align-items:flex-start;padding:12px;cursor:pointer">
+                        <input type="radio" name="creatorBatchImportMode" value="v2" style="margin-top:4px">
+                        <span><strong>${tFn("creator.ch.batch_mode_v2", "Mode 2 — MDT Reader")}</strong><small class="muted" style="display:block;margin-top:4px">${tFn("creator.ch.batch_mode_v2_desc", "Use MDT Reader auto-detection: separators, chapter headings, indentation and mixed layouts.")}</small></span>
+                    </label>
+                </div>
+                <input id="creatorBatchImportInput" type="file" accept=".txt,text/plain" multiple hidden>
+                <div style="display:flex;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap">
+                    <button class="btn secondary" id="creatorBatchChooseFiles">${tFn("creator.ch.batch_choose", "Choose .txt files")}</button>
+                    <span class="muted" id="creatorBatchFileCount">${tFn("creator.ch.batch_file_none", "No files selected")}</span>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button class="btn secondary" id="creatorBatchImportCancel">${tFn("creator.modal.cancel", "Hủy")}</button>
+                <button class="btn primary" id="creatorBatchImportRun" disabled>${tFn("creator.ch.batch_start", "Import chapters")}</button>
+            </div>
+        </div>`;
+    if (!modal.open) modal.showModal();
+
+    const input = $("#creatorBatchImportInput");
+    const chooseButton = $("#creatorBatchChooseFiles");
+    const runButton = $("#creatorBatchImportRun");
+    const countLabel = $("#creatorBatchFileCount");
+    let selectedFiles = [];
+    const updateSelection = (files) => {
+        selectedFiles = Array.from(files || []).filter((file) =>
+            /\.txt$/i.test(file.name),
+        );
+        countLabel.textContent = selectedFiles.length
+            ? fmt(
+                  tFn("creator.ch.batch_file_count", "{0} files selected"),
+                  selectedFiles.length,
+              )
+            : tFn("creator.ch.batch_file_none", "No files selected");
+        runButton.disabled = selectedFiles.length === 0;
+    };
+
+    chooseButton.onclick = async () => {
+        const picker =
+            isCreatorNativePlatform() && Capacitor.Plugins?.FilePicker;
+        if (picker?.pickFiles) {
+            try {
+                const result = await picker.pickFiles({
+                    types: ["text/plain", "text/*"],
+                    multiple: true,
+                    readData: true,
+                });
+                const files = (result?.files || []).map((picked) => {
+                    const raw = atob(
+                        String(picked.data || "").replace(
+                            /^data:[^;]+;base64,/,
+                            "",
+                        ),
+                    );
+                    return new File(
+                        [Uint8Array.from(raw, (char) => char.charCodeAt(0))],
+                        picked.name,
+                        { type: picked.mimeType || "text/plain" },
+                    );
+                });
+                updateSelection(files);
+            } catch (error) {
+                console.error("Batch import picker failed:", error);
+                toast(
+                    tFn(
+                        "creator.ch.batch_import_error",
+                        "Không thể mở bộ chọn file.",
+                    ),
+                );
+            }
+        } else {
+            input.click();
+        }
+    };
+    input.onchange = () => updateSelection(input.files);
+    $("#creatorBatchImportClose").onclick = () => modal.close();
+    $("#creatorBatchImportCancel").onclick = () => modal.close();
+    runButton.onclick = async () => {
+        if (!selectedFiles.length) return;
+        const mode =
+            modal.querySelector('input[name="creatorBatchImportMode"]:checked')
+                ?.value || "v1";
+        runButton.disabled = true;
+        try {
+            await importCreatorChaptersByMode(selectedFiles, mode);
+            modal.close();
+        } finally {
+            runButton.disabled = false;
+            input.value = "";
+        }
+    };
+}
+
 function itemsSectionHTML(b) {
     const cur = ITEM_TAB_DEFS.some((d) => d.v === state.itemTab)
         ? state.itemTab
@@ -1073,8 +1465,7 @@ function entSortControlHTML(listKey) {
     return `<div class="ent-sort" data-entsort data-sortkey="${esc(listKey)}" role="group" aria-label="${esc(label)}">${opts
         .map(([v, k, f]) => {
             const active = cur === v;
-            const arrow =
-                active && v !== "default" ? (desc ? " ↓" : " ↑") : "";
+            const arrow = active && v !== "default" ? (desc ? " ↓" : " ↑") : "";
             return `<button type="button" class="ent-sort-btn${active ? " active" : ""}" data-sortmode="${v}">${esc(tFn(k, f))}${arrow}</button>`;
         })
         .join("")}</div>`;
@@ -1153,7 +1544,7 @@ function entityCard(x, type, nameField) {
     const tags = (x.tags || [])
         .map((t) => `<span class="badge">${esc(t)}</span>`)
         .join("");
-    return `<div class="card entity-card collapsible ent-row" data-entrow data-search="${search}"><div class="entity-head"><h3>${esc(x[nameField] || tFn("creator.noname", "Không tên"))}</h3>${tags ? `<div class="meta">${tags}</div>` : ""}</div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="muted">${esc(x.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div><div class="actions"><button class="btn small secondary" data-editentity="${type}" data-id="${x.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="${type}" data-id="${x.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
+    return `<div class="card entity-card collapsible ent-row" data-entrow data-search="${search}"><div class="entity-head"><h3>${esc(x[nameField] || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3>${tags ? `<div class="meta">${tags}</div>` : ""}</div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="muted">${esc(x.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div><div class="actions"><button class="btn small secondary" data-editentity="${type}" data-id="${x.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="${type}" data-id="${x.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
 }
 function relationCard(b, x) {
     const chips = [];
@@ -1189,8 +1580,13 @@ function relationCard(b, x) {
         ).toLowerCase(),
     );
     const head =
-        esc(x.from || tFn("creator.noname", "Không tên")) +
-        (x.to ? ` → ${esc(x.to)}` : "");
+        esc(
+            x.from ||
+                tFn(
+                    "creator.noname",
+                    tFn("creator.common.unnamed", "Không tên"),
+                ),
+        ) + (x.to ? ` → ${esc(x.to)}` : "");
     return `<div class="card entity-card collapsible ent-row" data-entrow data-search="${search}"><div class="entity-head"><h3>${head}</h3>${
         chips.length ? `<div class="meta">${chips.join("")}</div>` : ""
     }</div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="muted">${esc(st.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div><div class="actions"><button class="btn small secondary" data-editentity="relation" data-id="${x.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="relation" data-id="${x.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
@@ -1295,7 +1691,7 @@ function factionCard(b, f) {
             .filter((c) => (c.factions || []).some((m) => m.factionId === f.id))
             .map((c) => {
                 const m = (c.factions || []).find((x) => x.factionId === f.id);
-                return `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", "Không tên"))}</span>${m && m.role ? `<span class="muted">${esc(m.role)}</span>` : ""}</div>`;
+                return `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span>${m && m.role ? `<span class="muted">${esc(m.role)}</span>` : ""}</div>`;
             })
             .join("") ||
         `<div class="muted">${tFn("creator.card.no_members", "Chưa có nhân vật nào thuộc thế lực này.")}</div>`;
@@ -1343,7 +1739,7 @@ function realmCard(b, r) {
         residents
             .map(
                 (c) =>
-                    `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", "Không tên"))}</span>${c.description ? `<span class="muted">${esc(c.description)}</span>` : ""}</div>`,
+                    `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span>${c.description ? `<span class="muted">${esc(c.description)}</span>` : ""}</div>`,
             )
             .join("") ||
         `<div class="muted">${tFn("creator.ab.none", "Chưa có nhân vật nào.")}</div>`;
@@ -1351,7 +1747,7 @@ function realmCard(b, r) {
         visitors
             .map(
                 (c) =>
-                    `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", "Không tên"))}</span></div>`,
+                    `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span></div>`,
             )
             .join("") ||
         `<div class="muted">${tFn("creator.ab.none", "Chưa có nhân vật nào.")}</div>`;
@@ -1359,7 +1755,7 @@ function realmCard(b, r) {
         facs
             .map(
                 (f) =>
-                    `<div class="sub-row"><span class="badge">${esc(f.name || tFn("creator.noname", "Không tên"))}</span>${f.description ? `<span class="muted">${esc(f.description)}</span>` : ""}</div>`,
+                    `<div class="sub-row"><span class="badge">${esc(f.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span>${f.description ? `<span class="muted">${esc(f.description)}</span>` : ""}</div>`,
             )
             .join("") ||
         `<div class="muted">${tFn("creator.card.no_factions", "Chưa có thế lực nào tồn tại ở giới vực này.")}</div>`;
@@ -1386,7 +1782,11 @@ function locationCard(b, l) {
         : null;
     const parentBadge = parent
         ? `<span class="badge">${tFn("creator.loc.parent", "Vị diện cha")}: ${esc(
-              parent.name || tFn("creator.noname", "Không tên"),
+              parent.name ||
+                  tFn(
+                      "creator.noname",
+                      tFn("creator.common.unnamed", "Không tên"),
+                  ),
           )}</span>`
         : "";
     const children = (b.locations || []).filter(
@@ -1477,13 +1877,13 @@ function locationCard(b, l) {
             .join("") ||
         `<div class="muted">${tFn(
             "creator.loc.no_custom_fields",
-            "Chưa có custom field.",
+            tFn("creator.card.no_custom_fields", "Chưa có custom field."),
         )}</div>`;
     const rulesRows = l.rules
         ? `<div class="sub-row">${esc(l.rules)}</div>`
         : `<div class="muted">${tFn(
               "creator.loc.no_rules",
-              "Chưa có luật lệ / quy tắc.",
+              tFn("creator.card.no_rules", "Chưa có luật lệ / quy tắc."),
           )}</div>`;
     const sh = entRowShell(
         l,
@@ -1510,7 +1910,7 @@ function abilityCard(b, a) {
     const ownerMagic = owners
         .map(
             (c) =>
-                `<span class="badge">${esc(c.name || tFn("creator.noname", "Không tên"))}</span>`,
+                `<span class="badge">${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span>`,
         )
         .join("");
     const setRows = (a.skillsetIds || [])
@@ -1522,7 +1922,7 @@ function abilityCard(b, a) {
     const ownerRows = owners
         .map(
             (c) =>
-                `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", "Không tên"))}</span></div>`,
+                `<div class="sub-row"><span class="badge">${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span></div>`,
         )
         .join("");
     const meta = tags + setBadges + ownerMagic;
@@ -1560,7 +1960,11 @@ function itemCard(b, it) {
     const meta = tags + ownerBadges + setBadges;
     const sh = entRowShell(it, it.name, it.tags || [], "item", it.id);
     const extraInfoSections = [
-        ["acquisition", "creator.card.item_acquisition", "Phương pháp có thể nhận"],
+        [
+            "acquisition",
+            "creator.card.item_acquisition",
+            "Phương pháp có thể nhận",
+        ],
         ["recipe", "creator.card.item_recipe", "Công thức (nếu có)"],
         ["requirements", "creator.card.item_requirements", "Yêu cầu"],
     ]
@@ -1642,13 +2046,13 @@ function abilityCharactersHTML(b) {
                                 return `<span class="badge" title="${esc(chapterLabel)}: ${esc(status)}">${esc(chapterLabel)}: ${esc(status)}</span>`;
                             })
                             .join("");
-                        return `<div class="ability-display-row"><span class="ability-name">${esc(ability.name || tFn("creator.noname", "Không tên"))}</span>${statusBadges ? `<div class="ability-statuses">${statusBadges}</div>` : ""}</div>`;
+                        return `<div class="ability-display-row"><span class="ability-name">${esc(ability.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span>${statusBadges ? `<div class="ability-statuses">${statusBadges}</div>` : ""}</div>`;
                     })
                     .filter(Boolean);
                 const content = abilities.length
                     ? abilities.join("")
                     : `<span class="muted">${tFn("creator.ab.no_skill", "Không sở hữu khả năng nào.")}</span>`;
-                return `<div class="card entity-card"><div class="entity-head"><h3>${esc(c.name || tFn("creator.noname", "Không tên"))}</h3><div class="meta">${content}</div></div><div class="actions" style="padding:0 0 15px"><button class="btn small secondary" data-editentity="character" data-id="${c.id}">${tFn("creator.ch.edit", "Sửa")}</button></div></div>`;
+                return `<div class="card entity-card"><div class="entity-head"><h3>${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3><div class="meta">${content}</div></div><div class="actions" style="padding:0 0 15px"><button class="btn small secondary" data-editentity="character" data-id="${c.id}">${tFn("creator.ch.edit", "Sửa")}</button></div></div>`;
             })
             .join("") ||
         `<div class="card empty" style="grid-column:1/-1"><strong>${tFn("creator.ab.none", "Chưa có nhân vật nào.")}</strong>${tFn("creator.ent.empty_hint", "Thêm dữ liệu để xây dựng thế giới truyện.")}</div>`;
@@ -1691,16 +2095,16 @@ function ruleCard(b, r) {
               ? (b.factions || []).find((x) => x.id === r.scopeId)
               : null;
     const scopeBadge = scope
-        ? `<span class="badge">${esc(scope.name || tFn("creator.noname", "Không tên"))}</span>`
+        ? `<span class="badge">${esc(scope.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span>`
         : "";
     const est =
         r.scopeType === "faction" && r.establisherId
             ? (b.characters || []).find((c) => c.id === r.establisherId)
             : null;
     const estBadge = est
-        ? `<span class="badge">${esc(est.name || tFn("creator.noname", "Không tên"))}</span>`
+        ? `<span class="badge">${esc(est.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span>`
         : "";
-    return `<div class="card entity-card collapsible"><div class="entity-head"><h3>${esc(r.name || tFn("creator.noname", "Không tên"))}</h3><div class="meta">${scopeBadge}${estBadge}</div></div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="muted">${esc(r.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div><div><h4>${tFn("creator.rule.punishment", "Hình phạt khi trái lệnh")}</h4><div class="sub-list"><div class="sub-row">${esc(r.punishment || "") || `<span class="muted">${tFn("creator.rule.no_punishment", "Chưa ghi hình phạt.")}</span>`}</div></div></div><div><h4>${tFn("creator.rule.scope", "Nơi có luật này")}</h4><div class="sub-list">${scope ? `<div class="sub-row"><span class="badge">${esc(scope.name || tFn("creator.noname", "Không tên"))}</span></div>` : `<div class="muted">${tFn("creator.rule.no_scope", "Chưa gắn với vị diện / tổ chức nào.")}</div>`}</div></div>${r.scopeType === "faction" ? `<div><h4>${tFn("creator.rule.established_by", "Người thiết lập")}</h4><div class="sub-list">${est ? `<div class="sub-row"><span class="badge">${esc(est.name || tFn("creator.noname", "Không tên"))}</span></div>` : `<div class="muted">${tFn("creator.rule.no_establisher", "Không rõ ai thiết lập.")}</div>`}</div></div>` : ""}<div class="actions"><button class="btn small secondary" data-editentity="rule" data-id="${r.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="rule" data-id="${r.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
+    return `<div class="card entity-card collapsible"><div class="entity-head"><h3>${esc(r.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3><div class="meta">${scopeBadge}${estBadge}</div></div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="muted">${esc(r.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div><div><h4>${tFn("creator.rule.punishment", "Hình phạt khi trái lệnh")}</h4><div class="sub-list"><div class="sub-row">${esc(r.punishment || "") || `<span class="muted">${tFn("creator.rule.no_punishment", "Chưa ghi hình phạt.")}</span>`}</div></div></div><div><h4>${tFn("creator.rule.scope", "Nơi có luật này")}</h4><div class="sub-list">${scope ? `<div class="sub-row"><span class="badge">${esc(scope.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span></div>` : `<div class="muted">${tFn("creator.rule.no_scope", "Chưa gắn với vị diện / tổ chức nào.")}</div>`}</div></div>${r.scopeType === "faction" ? `<div><h4>${tFn("creator.rule.established_by", "Người thiết lập")}</h4><div class="sub-list">${est ? `<div class="sub-row"><span class="badge">${esc(est.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</span></div>` : `<div class="muted">${tFn("creator.rule.no_establisher", "Không rõ ai thiết lập.")}</div>`}</div></div>` : ""}<div class="actions"><button class="btn small secondary" data-editentity="rule" data-id="${r.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="rule" data-id="${r.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
 }
 function systemsSectionHTML(b) {
     const ds = b.displaySettings || {};
@@ -1724,13 +2128,13 @@ function systemsSectionHTML(b) {
             ? "overview"
             : state.systemsTab || "overview";
     const tabs = [
-        ["overview", "Tổng quan"],
-        ["stats", "Stats"],
-        ["resources", "Tài nguyên"],
-        ["currencies", "Tiền tệ"],
-        ["effects", "Effects / Statuses"],
-        ["quests", "Quests / Missions"],
-        ["combat", "Combat Stats"],
+        ["overview", tFn("creator.sys.tab_overview", "Overview")],
+        ["stats", tFn("creator.sys.tab_stats", "Stats")],
+        ["resources", tFn("creator.sys.resources", "Tài nguyên")],
+        ["currencies", tFn("creator.sys.currencies", "Tiền tệ")],
+        ["effects", tFn("creator.sys.tab_effects", "Effects / Statuses")],
+        ["quests", tFn("creator.sys.tab_quests", "Quests / Missions")],
+        ["combat", tFn("creator.sys.tab_combat", "Combat Stats")],
     ]
         .filter(([k]) => k === "overview" || !disabledTabs.has(k))
         .map(
@@ -1755,16 +2159,36 @@ function sysOverviewHTML(b) {
         .map((x) => x.code)
         .filter(Boolean);
     const cards = [
-        ["stats", "Stats", (s.stats || []).length],
-        ["resources", "Tài nguyên", (s.resources || []).length],
-        ["currencies", "Tiền tệ", (s.currencies || []).length],
-        ["effects", "Effects / Statuses", (s.effects || []).length],
+        [
+            "stats",
+            tFn("creator.sys.tab_stats", "Stats"),
+            (s.stats || []).length,
+        ],
+        [
+            "resources",
+            tFn("creator.sys.resources", "Tài nguyên"),
+            (s.resources || []).length,
+        ],
+        [
+            "currencies",
+            tFn("creator.sys.currencies", "Tiền tệ"),
+            (s.currencies || []).length,
+        ],
+        [
+            "effects",
+            tFn("creator.sys.tab_effects", "Effects / Statuses"),
+            (s.effects || []).length,
+        ],
         [
             "combat",
-            "Combat Stats",
+            tFn("creator.sys.tab_combat", "Combat Stats"),
             (Array.isArray(s.combat) ? s.combat : []).length,
         ],
-        ["quests", "Quests / Missions", (s.quests || []).length],
+        [
+            "quests",
+            tFn("creator.sys.tab_quests", "Quests / Missions"),
+            (s.quests || []).length,
+        ],
     ]
         .filter(([k]) => ds["sys" + k] !== "hidden")
         .map(
@@ -1778,19 +2202,28 @@ function sysListHTML(b, kind) {
     const items = (b.systems || {})[kind] || [];
     const meta = {
         stats: [
-            "Stats",
-            "＋ Thêm stat",
-            "Chưa có stat nào — tạo HP, MP, ATK, CRIT_RATE...",
+            tFn("creator.sys.tab_stats", "Stats"),
+            tFn("creator.sys.add_stat", "＋ Thêm stat"),
+            tFn(
+                "creator.sys.empty_stats_short",
+                "Chưa có stat nào — tạo HP, MP, ATK, CRIT_RATE...",
+            ),
         ],
         resources: [
-            "Tài nguyên",
-            "＋ Thêm tài nguyên",
-            "Chưa có tài nguyên nào — HP, Mana, Stamina, Rage...",
+            tFn("creator.sys.resources", "Tài nguyên"),
+            tFn("creator.sys.add_resource", "＋ Thêm tài nguyên"),
+            tFn(
+                "creator.sys.empty_resources_short",
+                "Chưa có tài nguyên nào — HP, Mana, Stamina, Rage...",
+            ),
         ],
         currencies: [
-            "Tiền tệ",
-            "＋ Thêm tiền tệ",
-            "Chưa có tiền tệ nào — Gold, Crystal, Fame...",
+            tFn("creator.sys.currencies", "Tiền tệ"),
+            tFn("creator.sys.add_currency", "＋ Thêm tiền tệ"),
+            tFn(
+                "creator.sys.empty_currencies_short",
+                "Chưa có tiền tệ nào — Gold, Crystal, Fame...",
+            ),
         ],
     }[kind];
     const rows = items
@@ -1807,9 +2240,12 @@ function sysListHTML(b, kind) {
 function sysEffectsHTML(b) {
     const items = (b.systems || {}).effects || [];
     const meta = [
-        "Effects / Statuses",
-        "＋ Thêm effect",
-        "Chưa có effect nào — tạo Poison, Burn, Buff, Debuff...",
+        tFn("creator.sys.tab_effects", "Effects / Statuses"),
+        tFn("creator.sys.add_effect", "＋ Thêm effect"),
+        tFn(
+            "creator.sys.empty_effects_short",
+            "Chưa có effect nào — tạo Poison, Burn, Buff, Debuff...",
+        ),
     ];
     const rows = items
         .map((x) => dragRowHTML(effectRowHTML(b, x), x.id))
@@ -1957,7 +2393,7 @@ function questRowHTML(b, x) {
             : pri === "high"
               ? "var(--warning,#dd6b20)"
               : "var(--text-muted,#718096)";
-    const head = `<div class="card entity-card collapsible"><div class="entity-head"><h3>${esc(x.name || tFn("creator.noname", "Không tên"))}</h3><div class="meta"><span class="badge">${typeLabel}</span><span class="badge" style="color:${priColor}">${esc(Q("priority." + pri, pri))}</span></div></div><div class="entity-collapse"><div class="entity-collapse-inner">`;
+    const head = `<div class="card entity-card collapsible"><div class="entity-head"><h3>${esc(x.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3><div class="meta"><span class="badge">${typeLabel}</span><span class="badge" style="color:${priColor}">${esc(Q("priority." + pri, pri))}</span></div></div><div class="entity-collapse"><div class="entity-collapse-inner">`;
     const desc = x.description
         ? `<div class="muted">${esc(x.description)}</div>`
         : "";
@@ -2022,8 +2458,14 @@ function sysRowHTML(b, kind, x) {
     const defs = (b.definitions || []).filter((d) => d.code);
     const typeLabels = {
         stat: tFn("creator.type.stat", "Stat"),
-        resource: tFn("creator.type.resource", "Tài nguyên"),
-        currency: tFn("creator.type.currency", "Tiền tệ"),
+        resource: tFn(
+            "creator.type.resource",
+            tFn("creator.sys.resources", "Tài nguyên"),
+        ),
+        currency: tFn(
+            "creator.type.currency",
+            tFn("creator.sys.currencies", "Tiền tệ"),
+        ),
     };
     const head = `<div class="entity-head"><div class="entity-title">${esc(x.name || "(không tên)")}</div><span class="badge">${esc(typeLabels[kind] || kind)}</span><div class="entity-actions"><button class="btn small secondary" data-sysedit="${kind}" data-id="${esc(x.id)}">${tFn("creator.f.edit", "Sửa")}</button><button class="btn small danger" data-sysdel="${kind}" data-id="${esc(x.id)}">${tFn("creator.f.delete", "Xóa")}</button></div></div>`;
     const fields = [];
@@ -2113,7 +2555,7 @@ function sysCombatCardHTML(b, c, stats) {
     const tags = (c.tags || [])
         .map((t) => `<span class="badge">${esc(t)}</span>`)
         .join("");
-    const head = `<div class="entity-head"><h3>${esc(c.name || tFn("creator.noname", "Không tên"))}</h3><div class="meta"><span class="badge">${(c.stats || []).length} ${tFn("creator.sys.cb_stat_count", "chỉ số")}</span>${tags}</div><div class="entity-actions"><button class="btn small secondary" data-sysedit="combat" data-id="${esc(c.id)}">${tFn("creator.f.edit", "Sửa")}</button><button class="btn small danger" data-sysdel="combat" data-id="${esc(c.id)}">${tFn("creator.f.delete", "Xóa")}</button></div></div>`;
+    const head = `<div class="entity-head"><h3>${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3><div class="meta"><span class="badge">${(c.stats || []).length} ${tFn("creator.sys.cb_stat_count", "chỉ số")}</span>${tags}</div><div class="entity-actions"><button class="btn small secondary" data-sysedit="combat" data-id="${esc(c.id)}">${tFn("creator.f.edit", "Sửa")}</button><button class="btn small danger" data-sysdel="combat" data-id="${esc(c.id)}">${tFn("creator.f.delete", "Xóa")}</button></div></div>`;
     const desc = (c.description || "").trim()
         ? `<div class="muted">${esc(c.description)}</div>`
         : "";
@@ -2127,7 +2569,7 @@ function sysCombatRowHTML(r, stats, idx) {
         )
         .join("");
     const missing = r.statId && !stats.some((x) => x.id === r.statId);
-    return `<div class="sys-dyn-row" data-dragrow="${idx}"><span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", "Kéo để di chuyển thứ tự")}">⁝⁝</span><select>${missing ? `<option selected value="${esc(r.statId)}">⚠ ${tFn("creator.sys.stat_missing", "(stat đã bị xóa)")}</option>` : ""}${opts}</select><input value="${esc(r.note || "")}" placeholder="${tFn("creator.sys.cb_stat_desc_ph", "Mô tả chỉ số...")}"><button type="button" class="btn small danger" data-cbdel title="${tFn("creator.arc.unlink", "Gỡ")}">×</button></div>`;
+    return `<div class="sys-dyn-row" data-dragrow="${idx}"><span class="drag-handle" data-draghandle title="${tFn("creator.drag.hint", tFn("creator.timeline.drag_hint", "Kéo để di chuyển thứ tự"))}">⁝⁝</span><select>${missing ? `<option selected value="${esc(r.statId)}">⚠ ${tFn("creator.sys.stat_missing", "(stat đã bị xóa)")}</option>` : ""}${opts}</select><input value="${esc(r.note || "")}" placeholder="${tFn("creator.sys.cb_stat_desc_ph", "Mô tả chỉ số...")}"><button type="button" class="btn small danger" data-cbdel title="${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}">×</button></div>`;
 }
 function openCbStatSelector(catId) {
     const N = (k, f) => tFn("creator.sys." + k, f);
@@ -2259,7 +2701,7 @@ function combatFormHTML(x, b) {
     const rows = (x.stats || [])
         .map(
             (r) =>
-                `<div class="sys-dyn-row" data-cbrow><select data-cbstat>${sysCbStatOptions(stats, r.statId)}</select><input data-cbnote value="${esc(r.note || "")}" placeholder="${esc(N("cb_stat_desc_ph", "Mô tả chỉ số..."))}"><button type="button" class="btn small danger" data-cbrowdel title="${tFn("creator.arc.unlink", "Gỡ")}">×</button></div>`,
+                `<div class="sys-dyn-row" data-cbrow><select data-cbstat>${sysCbStatOptions(stats, r.statId)}</select><input data-cbnote value="${esc(r.note || "")}" placeholder="${esc(N("cb_stat_desc_ph", "Mô tả chỉ số..."))}"><button type="button" class="btn small danger" data-cbrowdel title="${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}">×</button></div>`,
         )
         .join("");
     return (
@@ -2373,7 +2815,7 @@ function bindCombatFormRows(m, b) {
                             N("cb_stat_desc_ph", "Mô tả chỉ số..."),
                         )}">` +
                         `<button type="button" class="btn small danger" data-cbrowdel ` +
-                        `title="${esc(tFn("creator.arc.unlink", "Gỡ"))}">×</button>`;
+                        `title="${esc(tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ")))}">×</button>`;
 
                     newList.appendChild(div);
                 }
@@ -2524,7 +2966,7 @@ function definitionCard(b, d) {
         .map((t) => `<span class="badge">${esc(t)}</span>`)
         .join("");
     const codeBadge = d.code ? `<span class="badge">${esc(d.code)}</span>` : "";
-    return `<div class="card entity-card collapsible"><div class="entity-head"><h3>${esc(d.name || tFn("creator.noname", "Không tên"))}</h3><div class="meta">${codeBadge}${tags}</div></div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="muted">${esc(d.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div><div class="actions"><button class="btn small secondary" data-editentity="definition" data-id="${d.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="definition" data-id="${d.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
+    return `<div class="card entity-card collapsible"><div class="entity-head"><h3>${esc(d.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3><div class="meta">${codeBadge}${tags}</div></div><div class="entity-collapse"><div class="entity-collapse-inner"><div class="muted">${esc(d.description || "") || tFn("creator.nodesc", "Chưa có mô tả.")}</div><div class="actions"><button class="btn small secondary" data-editentity="definition" data-id="${d.id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="definition" data-id="${d.id}">${tFn("creator.ch.delete", "Xóa")}</button></div></div></div></div>`;
 }
 
 function tokenizeFormula(src) {
@@ -2994,7 +3436,7 @@ function dslCalcHTML(b, x) {
 function dslEditorHTML(b, kind, x) {
     const field = kind === "resources" ? "regenFormula" : "formula";
     const parsed = formulaToDSL(x[field]);
-    return `<div class="def-dsl-editor"><div class="def-dsl-head"><h3>${esc(x.name || tFn("creator.noname", "Không tên"))}</h3><div class="meta"><span class="badge">${esc(x.code || "")}</span><span class="badge">${tFn("creator.def.dsl_title", "DSL")}</span></div></div><div class="def-dsl-body" id="dslBody" data-syskind="${esc(kind)}" data-sysid="${esc(x.id)}" data-sysfield="${esc(field)}">${renderDSLObjects(b, parsed, 1)}</div>${dslCalcHTML(b, x)}<div class="def-dsl-foot"><button class="btn small primary" id="dslRefresh" onclick="refreshDSL('${esc(kind)}','${esc(x.id)}')">${tFn("creator.def.dsl_refresh", "Làm mới")}</button></div></div>`;
+    return `<div class="def-dsl-editor"><div class="def-dsl-head"><h3>${esc(x.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3><div class="meta"><span class="badge">${esc(x.code || "")}</span><span class="badge">${tFn("creator.def.dsl_title", "DSL")}</span></div></div><div class="def-dsl-body" id="dslBody" data-syskind="${esc(kind)}" data-sysid="${esc(x.id)}" data-sysfield="${esc(field)}">${renderDSLObjects(b, parsed, 1)}</div>${dslCalcHTML(b, x)}<div class="def-dsl-foot"><button class="btn small primary" id="dslRefresh" onclick="refreshDSL('${esc(kind)}','${esc(x.id)}')">${tFn("creator.def.dsl_refresh", "Làm mới")}</button></div></div>`;
 }
 function collectSystemFormulasInto(b, out) {
     const sys = b.systems || {};
@@ -3795,13 +4237,19 @@ function settingsSectionHTML(b) {
         ["sysstats", tFn("creator.sys.tab_stats", "Stats"), false, true],
         [
             "sysresources",
-            tFn("creator.sys.tab_resources", "Tài nguyên"),
+            tFn(
+                "creator.sys.tab_resources",
+                tFn("creator.sys.resources", "Tài nguyên"),
+            ),
             false,
             true,
         ],
         [
             "syscurrencies",
-            tFn("creator.sys.tab_currencies", "Tiền tệ"),
+            tFn(
+                "creator.sys.tab_currencies",
+                tFn("creator.sys.currencies", "Tiền tệ"),
+            ),
             false,
             true,
         ],
@@ -3847,12 +4295,15 @@ function settingsSectionHTML(b) {
         const lock = fixed
             ? `<span class="settings-lock">${tFn(
                   "creator.settings.locked",
-                  "Luôn hiển thị",
+                  tFn("creator.sys.display_always", "Luôn hiển thị"),
               )}</span>`
             : lockedByParent
               ? `<span class="settings-lock">${tFn(
                     "creator.settings.child_locked",
-                    "Bật Hệ thống / Stats để tùy chỉnh",
+                    tFn(
+                        "creator.sys.display_enable_hint",
+                        "Bật Hệ thống / Stats để tùy chỉnh",
+                    ),
                 )}</span>`
               : "";
         return `<span class="settings-label">${chevron}${esc(
@@ -3862,10 +4313,13 @@ function settingsSectionHTML(b) {
 
     return `<div class="card"><h2>${tFn(
         "creator.settings.title",
-        "Cài đặt hiển thị",
+        tFn("creator.sys.display_settings", "Cài đặt hiển thị"),
     )}</h2><p class="muted">${tFn(
         "creator.settings.sub",
-        "Chọn phần nào hiển thị trong tab của truyện. Chương luôn hiển thị.",
+        tFn(
+            "creator.sys.display_description",
+            "Chọn phần nào hiển thị trong tab của truyện. Chương luôn hiển thị.",
+        ),
     )}</p><div class="settings-list">${rows
         .map(([k, t, fixed, child]) => {
             if (k !== "systems") {
@@ -3899,7 +4353,7 @@ function settingsSectionHTML(b) {
         .join("")}</div></div>`;
 }
 function exportHTML(b) {
-    return `<div class="card"><h2>${tFn("creator.tab.export", "Xuất truyện")}</h2><p class="muted">${tFn("creator.exp.sub", "Các định dạng được tạo ngay trên máy. Không cần upload dữ liệu lên server.")}</p><div class="grid cards"><div class="card"><h3>${tFn("creator.exp.epub_title", "EPUB")}</h3><p class="muted">${tFn("creator.exp.epub_desc", "EPUB 3, chứa metadata, bìa và toàn bộ chương.")}</p><button class="btn primary" data-export="epub">${tFn("creator.exp.epub_btn", "Xuất EPUB")}</button></div><div class="card"><h3>${tFn("creator.exp.txt_title", "TXT")}</h3><p class="muted">${tFn("creator.exp.txt_desc", "Văn bản thuần, dễ backup và xử lý tiếp.")}</p><button class="btn primary" data-export="txt">${tFn("creator.exp.txt_btn", "Xuất TXT")}</button></div><div class="card"><h3>${tFn("creator.exp.kindle_title", "Kindle")}</h3><p class="muted">${tFn("creator.exp.kindle_desc", "Xuất EPUB tối ưu để đưa vào hệ sinh thái Kindle/Send to Kindle.")}</p><button class="btn primary" data-export="kindle">${tFn("creator.exp.kindle_btn", "Xuất Kindle EPUB")}</button></div></div><hr style="border:0;border-top:1px solid #e5e7eb;margin:25px 0"><h3>${tFn("creator.exp.backup_title", "Backup dữ liệu")}</h3><p class="muted">${tFn("creator.exp.backup_desc", "File JSON chứa toàn bộ truyện và worldbuilding. Có thể dùng để backup/khôi phục.")}</p><input id="importCreator" type="file" accept=".creator,application/zip" hidden><input id="importJson" type="file" accept=".json,application/json" hidden><button class="btn secondary" data-export="creator">${tFn("creator.exp.creator_btn", "Export .creator")}</button><button class="btn secondary" id="importCreatorBtn">${tFn("creator.exp.creator_import", "Import .creator")}</button></div>`;
+    return `<div class="card"><h2>${tFn("creator.tab.export", "Xuất truyện")}</h2><p class="muted">${tFn("creator.exp.sub", "Các định dạng được tạo ngay trên máy. Không cần upload dữ liệu lên server.")}</p><div class="grid cards"><div class="card"><h3>${tFn("creator.exp.epub_title", "EPUB")}</h3><p class="muted">${tFn("creator.exp.epub_desc", "EPUB 3, chứa metadata, bìa và toàn bộ chương.")}</p><button class="btn primary" data-export="epub">${tFn("creator.exp.epub_btn", "Xuất EPUB")}</button></div><div class="card"><h3>${tFn("creator.exp.txt_title", "TXT")}</h3><p class="muted">${tFn("creator.exp.txt_desc", "Văn bản thuần, dễ backup và xử lý tiếp.")}</p><button class="btn primary" data-export="txt">${tFn("creator.exp.txt_btn", "Xuất TXT")}</button></div><div class="card"><h3>${tFn("creator.exp.kindle_title", "Kindle")}</h3><p class="muted">${tFn("creator.exp.kindle_desc", "Xuất EPUB tối ưu để đưa vào hệ sinh thái Kindle/Send to Kindle.")}</p><button class="btn primary" data-export="kindle">${tFn("creator.exp.kindle_btn", "Xuất Kindle EPUB")}</button></div><div class="card"><h3>${tFn("creator.exp.word_title", "Word (DOC / DOCX)")}</h3><p class="muted">${tFn("creator.exp.word_desc", "Export a Word document with the story title, description and all chapters in order.")}</p><button class="btn primary" data-export="docx">${tFn("creator.exp.word_docx", "Export DOCX")}</button><button class="btn secondary" data-export="doc">${tFn("creator.exp.word_doc", "Export DOC")}</button></div><div class="card"><h3>${tFn("creator.exp.pdf_title", "PDF")}</h3><p class="muted">${tFn("creator.exp.pdf_desc", "Create an A4 print-ready document, preserve Vietnamese and add page breaks between chapters. Choose Save as PDF in the print dialog.")}</p><button class="btn primary" data-export="pdf">${tFn("creator.exp.pdf_btn", "Export PDF")}</button></div></div><hr style="border:0;border-top:1px solid #e5e7eb;margin:25px 0"><h3>${tFn("creator.exp.backup_title", "Backup dữ liệu")}</h3><p class="muted">${tFn("creator.exp.backup_desc", "File JSON chứa toàn bộ truyện và worldbuilding. Có thể dùng để backup/khôi phục.")}</p><input id="importCreator" type="file" accept=".creator,application/zip" hidden><input id="importJson" type="file" accept=".json,application/json" hidden><button class="btn secondary" data-export="creator">${tFn("creator.exp.creator_btn", "Export .creator")}</button><button class="btn secondary" id="importCreatorBtn">${tFn("creator.exp.creator_import", "Import .creator")}</button></div>`;
 }
 const dslRefresh = $("#dslRefresh");
 
@@ -4118,6 +4572,10 @@ function bindPage() {
                 renderWithTransition("#manageBody");
             }),
     );
+    const batchImportButton = $("#creatorBatchImportBtn");
+    if (batchImportButton) {
+        batchImportButton.onclick = () => openCreatorBatchImportDialog();
+    }
     $$("[data-add]").forEach(
         (x) => (x.onclick = () => openEntityModal(x.dataset.add)),
     );
@@ -4245,7 +4703,8 @@ function bindPage() {
                 state.entSort = {};
             if (mode === "default") state.entSort[key] = "default";
             else if (entSortMode(key) === mode)
-                state.entSort[key] = mode + (entSortDesc(key) ? "-asc" : "-desc");
+                state.entSort[key] =
+                    mode + (entSortDesc(key) ? "-asc" : "-desc");
             else state.entSort[key] = mode;
             saveState();
             renderWithTransition("#manageBody");
@@ -4254,6 +4713,10 @@ function bindPage() {
     $("#deleteSelectedChapters")?.addEventListener(
         "click",
         deleteSelectedChapters,
+    );
+    $("#renumberCreatorChapters")?.addEventListener(
+        "click",
+        renumberCreatorChapters,
     );
     $("#chkAll")?.addEventListener("change", (e) => {
         $$("#manageBody input[data-chk]").forEach(
@@ -5107,9 +5570,38 @@ function openEntityModal(type, id = null, opts = null) {
         b[key] = b[key] || [];
         const item = id ? b[key].find((x) => x.id === id) : null;
         const m = $("#modal");
+        m._creatorChapterEditor?.destroy();
+        m._creatorChapterEditor = null;
+        if (m._creatorChapterCloseHandler) {
+            m.removeEventListener("close", m._creatorChapterCloseHandler);
+            m._creatorChapterCloseHandler = null;
+        }
         m.innerHTML = creatorEntityModalCardHTML(type, item, b);
         if (!m.open) m.showModal();
         if (opts && opts.preserve) creatorRestoreModalInputs(m, opts.preserve);
+        if (type === "chapter") {
+            m._creatorChapterEditor = CreatorChapterEditor.mount(m, {
+                tFn,
+                saveMedia: (file) => saveCreatorChapterMedia(b.id, file),
+                listMedia: () => listCreatorMedia(b.id),
+                resolveMedia: (path) => resolveCreatorChapterMedia(b.id, path),
+                onError: (error) =>
+                    toast(
+                        error.message ||
+                            tFn(
+                                "creator.editor.media_upload_error",
+                                "Could not upload media",
+                            ),
+                    ),
+            });
+            const closeHandler = () => {
+                m._creatorChapterEditor?.destroy();
+                m._creatorChapterEditor = null;
+                m._creatorChapterCloseHandler = null;
+            };
+            m._creatorChapterCloseHandler = closeHandler;
+            m.addEventListener("close", closeHandler, { once: true });
+        }
 
         const relCloseBtn = m.querySelector(".modal-head .icon-btn");
         if (relCloseBtn)
@@ -5366,7 +5858,9 @@ function openEntityModal(type, id = null, opts = null) {
             if (type === "chapter") {
                 x.number = Number(fd.get("number"));
                 x.title = fd.get("title").trim();
-                x.content = fd.get("content");
+                x.content = m._creatorChapterEditor
+                    ? m._creatorChapterEditor.getValue()
+                    : fd.get("content");
                 x.notes = fd.get("notes");
             } else if (type === "relation") {
                 x.from = fd.get("from").trim();
@@ -5683,7 +6177,7 @@ function typeLabel(t) {
     );
 }
 function dynRemoveBtn() {
-    return `<button type="button" class="btn small danger" data-dynremove title="${tFn("creator.arc.unlink", "Gỡ")}">×</button>`;
+    return `<button type="button" class="btn small danger" data-dynremove title="${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}">×</button>`;
 }
 function skillPickRowHTML(b, k = {}) {
     const abilities = Array.isArray(b.abilities) ? b.abilities : [];
@@ -5702,7 +6196,12 @@ function skillPickRowHTML(b, k = {}) {
     const opts = abilities
         .map((a) => {
             const id = String(a.id);
-            const name = a.name || tFn("creator.noname", "Không tên");
+            const name =
+                a.name ||
+                tFn(
+                    "creator.noname",
+                    tFn("creator.common.unnamed", "Không tên"),
+                );
 
             return `<option value="${esc(id)}" ${
                 String(sel) === id ? "selected" : ""
@@ -5724,7 +6223,7 @@ function realmPickRowHTML(b, rid = "", name = "realmIds") {
     const opts = (b.realms || [])
         .map(
             (r) =>
-                `<option value="${r.id}" ${rid === r.id ? "selected" : ""}>${esc(r.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${r.id}" ${rid === r.id ? "selected" : ""}>${esc(r.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="${esc(name)}"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5733,7 +6232,7 @@ function factionPickRowHTML(b, fid = "", name = "factionIds") {
     const opts = (b.factions || [])
         .map(
             (f) =>
-                `<option value="${f.id}" ${fid === f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${f.id}" ${fid === f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="${esc(name)}"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5742,7 +6241,7 @@ function characterPickRowHTML(b, cid = "", name = "realmCharacterIds") {
     const opts = (b.characters || [])
         .map(
             (c) =>
-                `<option value="${c.id}" ${cid === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${c.id}" ${cid === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="${esc(name)}"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5751,20 +6250,20 @@ function charLinkOpts(b, sel = "") {
     return (b.characters || [])
         .map(
             (c) =>
-                `<option value="${c.id}" ${sel === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${c.id}" ${sel === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
 }
 function charOathStatusOpts(sel = "active") {
     const opts = [
-        ["active", "Đang có/Hiệu lực"],
-        ["damaged", "Hư hỏng"],
-        ["lost", "Đã mất"],
-        ["destroyed", "Bị phá hủy"],
-        ["sealed", "Bị phong ấn"],
-        ["transferred", "Đã chuyển"],
-        ["resolved", "Đã giải quyết"],
-        ["revealed", "Đã lộ"],
+        ["active", tFn("creator.card.status.active", "Active")],
+        ["damaged", tFn("creator.card.status.damaged", "Damaged")],
+        ["lost", tFn("creator.card.status.lost", "Lost")],
+        ["destroyed", tFn("creator.card.status.destroyed", "Destroyed")],
+        ["sealed", tFn("creator.card.status.sealed", "Sealed")],
+        ["transferred", tFn("creator.card.status.transferred", "Transferred")],
+        ["resolved", tFn("creator.card.status.resolved", "Resolved")],
+        ["revealed", tFn("creator.card.status.revealed", "Revealed")],
     ];
     return opts
         .map(
@@ -5776,14 +6275,14 @@ function charOathStatusOpts(sel = "active") {
 function charOathStatusLabel(st = "") {
     return (
         {
-            active: "Đang có/Hiệu lực",
-            damaged: "Hư hỏng",
-            lost: "Đã mất",
-            destroyed: "Bị phá hủy",
-            sealed: "Bị phong ấn",
-            transferred: "Đã chuyển",
-            resolved: "Đã giải quyết",
-            revealed: "Đã lộ",
+            active: tFn("creator.card.status.active", "Active"),
+            damaged: tFn("creator.card.status.damaged", "Damaged"),
+            lost: tFn("creator.card.status.lost", "Lost"),
+            destroyed: tFn("creator.card.status.destroyed", "Destroyed"),
+            sealed: tFn("creator.card.status.sealed", "Sealed"),
+            transferred: tFn("creator.card.status.transferred", "Transferred"),
+            resolved: tFn("creator.card.status.resolved", "Resolved"),
+            revealed: tFn("creator.card.status.revealed", "Revealed"),
         }[st] || st
     );
 }
@@ -5806,7 +6305,7 @@ function locationPickRowHTML(
         .filter((z) => z.id !== excludeId)
         .map(
             (z) =>
-                `<option value="${z.id}" ${lid === z.id ? "selected" : ""}>${esc(z.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${z.id}" ${lid === z.id ? "selected" : ""}>${esc(z.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="${esc(name)}"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5818,7 +6317,7 @@ function questPickRowHTML(b, qid = "", name = "locQuestIds") {
     const opts = ((b.systems || {}).quests || [])
         .map(
             (z) =>
-                `<option value="${z.id}" ${qid === z.id ? "selected" : ""}>${esc(z.name || z.code || z.id || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${z.id}" ${qid === z.id ? "selected" : ""}>${esc(z.name || z.code || z.id || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="${esc(name)}"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5828,7 +6327,7 @@ function timelinePickRowHTML(b, tid = "", name = "locTimelineIds") {
         .map(
             (t) =>
                 `<option value="${t.id}" ${tid === t.id ? "selected" : ""}>${esc(
-                    `${t.time || "—"} · ${t.text || t.id || tFn("creator.noname", "Không tên")}`,
+                    `${t.time || "—"} · ${t.text || t.id || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên"))}`,
                 )}</option>`,
         )
         .join("");
@@ -5841,7 +6340,7 @@ function charFactionRowHTML(b, m = {}) {
     const opts = (b.factions || [])
         .map(
             (f) =>
-                `<option value="${f.id}" ${m.factionId === f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${f.id}" ${m.factionId === f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row"><select name="cf_faction"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select><input name="cf_role" value="${esc(m.role || "")}" placeholder="${tFn("creator.f.faction_role_ph", "Chức vụ / vai trò trong thế lực")}">${dynRemoveBtn()}</div>`;
@@ -5850,7 +6349,7 @@ function skillsetPickRowHTML(b, sid = "") {
     const opts = (b.skillsets || [])
         .map(
             (ss) =>
-                `<option value="${ss.id}" ${sid === ss.id ? "selected" : ""}>${esc(ss.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${ss.id}" ${sid === ss.id ? "selected" : ""}>${esc(ss.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="abilitySkillsetIds"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5861,7 +6360,7 @@ function abilityPickRowHTML(b, item = {}) {
     const opts = (b.abilities || [])
         .map(
             (a) =>
-                `<option value="${a.id}" ${aid === a.id ? "selected" : ""}>${esc(a.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${a.id}" ${aid === a.id ? "selected" : ""}>${esc(a.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     const chapterOpts = (b.chapters || [])
@@ -5887,7 +6386,7 @@ function itemPickRowHTML(b, it = {}, name = "itemIds") {
     const opts = (b.items || [])
         .map(
             (i) =>
-                `<option value="${i.id}" ${sel === i.id ? "selected" : ""}>${esc(i.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${i.id}" ${sel === i.id ? "selected" : ""}>${esc(i.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="${esc(name)}"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5896,7 +6395,7 @@ function ownerPickRowHTML(b, cid = "") {
     const opts = (b.characters || [])
         .map(
             (c) =>
-                `<option value="${c.id}" ${cid === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${c.id}" ${cid === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="ownerIds"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -5905,7 +6404,7 @@ function itemsetPickRowHTML(b, sid = "") {
     const opts = (b.itemsets || [])
         .map(
             (ss) =>
-                `<option value="${ss.id}" ${sid === ss.id ? "selected" : ""}>${esc(ss.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${ss.id}" ${sid === ss.id ? "selected" : ""}>${esc(ss.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     return `<div class="dyn-row dyn-row-single"><select name="itemItemsetIds"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${opts}</select>${dynRemoveBtn()}</div>`;
@@ -6044,7 +6543,7 @@ function entRowShell(x, name, tagList, type, id) {
         ? `<span class="ent-ico"><img src="${esc(src)}" alt=""></span>`
         : `<span class="ent-ico"><span class="ent-ico-ph">${initial}</span></span>`;
     return {
-        open: `<div class="card entity-card collapsible ent-row" data-entrow data-search="${search}"><div class="entity-head">${ico}<div class="ent-main"><h3>${esc(name || tFn("creator.noname", "Không tên"))}</h3>`,
+        open: `<div class="card entity-card collapsible ent-row" data-entrow data-search="${search}"><div class="entity-head">${ico}<div class="ent-main"><h3>${esc(name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</h3>`,
         actions: `<div class="actions ent-actions"><button class="btn small secondary" data-editentity="${type}" data-id="${id}">${tFn("creator.ch.edit", "Sửa")}</button><button class="btn small danger" data-delentity="${type}" data-id="${id}">${tFn("creator.ch.delete", "Xóa")}</button></div>`,
     };
 }
@@ -6061,7 +6560,7 @@ function locationFormHTML(x, b) {
         .filter((z) => z.id !== selfId)
         .map(
             (z) =>
-                `<option value="${z.id}" ${x.parentLocationId === z.id ? "selected" : ""}>${esc(z.name || tFn("creator.noname", "Không tên"))}</option>`,
+                `<option value="${z.id}" ${x.parentLocationId === z.id ? "selected" : ""}>${esc(z.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
         )
         .join("");
     const connected = (b.locations || []).some((z) => z.id !== selfId)
@@ -6254,7 +6753,67 @@ function entityForm(type, x, b) {
     const hideItemsets = dsHidden(ds, "itemsets");
     if (type === "location") return locationFormHTML(x, b);
     if (type === "chapter")
-        return `<form id="entityForm" class="form"><div class="form-row"><div class="field"><label>${tFn("creator.f.number", "Số chương *")}</label><input type="number" min="1" name="number" value="${x.number ?? b.chapters.length + 1}" required></div><div class="field"><label>${tFn("creator.form.title", "Tiêu đề *")}</label><input name="title" value="${esc(x.title || "")}" required></div></div><div class="field"><label>${tFn("creator.f.content", "Nội dung")}</label><textarea class="content-editor" name="content">${esc(x.content || "")}</textarea></div><div class="field"><label>${tFn("creator.f.notes", "Ghi chú riêng")}</label><textarea name="notes">${esc(x.notes || "")}</textarea></div><div class="modal-foot"><button class="btn primary">${tFn("creator.f.save_ch", "Lưu chương")}</button></div></form>`;
+        return `<form id="entityForm" class="form"><div class="form-row"><div class="field"><label>${tFn("creator.f.number", "Số chương *")}</label><input type="number" min="1" name="number" value="${x.number ?? b.chapters.length + 1}" required></div><div class="field"><label>${tFn("creator.form.title", "Tiêu đề *")}</label><input name="title" value="${esc(x.title || "")}" required></div></div><div class="field creator-chapter-content-field">
+            <label>${tFn("creator.f.content", "Nội dung")}</label>
+            <input type="hidden" name="content" value="${esc(x.content || "")}">
+            <div class="creator-chapter-toolbar" data-chapter-toolbar>
+                <select data-block-format aria-label="${tFn("creator.editor.block_format", "Block format")}">
+                    <option value="p">${tFn("creator.editor.paragraph", "Paragraph")}</option>
+                    <option value="h1">H1</option><option value="h2">H2</option><option value="h3">H3</option><option value="h4">H4</option><option value="h5">H5</option><option value="h6">H6</option>
+                </select>
+                <button type="button" data-command="bold" title="${tFn("creator.editor.bold", "Bold")}"><b>B</b></button>
+                <button type="button" data-command="italic" title="${tFn("creator.editor.italic", "Italic")}"><i>I</i></button>
+                <button type="button" data-command="underline" title="${tFn("creator.editor.underline", "Underline")}"><u>U</u></button>
+                <button type="button" data-command="strikeThrough" title="${tFn("creator.editor.strikethrough", "Strikethrough")}"><s>S</s></button>
+                <button type="button" data-command="formatBlock" data-command-value="blockquote" title="${tFn("creator.editor.blockquote", "Blockquote")}">❞</button>
+                <div class="creator-split-dropdown" data-split-dropdown>
+                    <button type="button" class="creator-split-main" data-list-apply="bullet" data-current-kind="dot" title="${tFn("creator.editor.bullet_dot", "Bullet · solid circle")}" aria-label="${tFn("creator.editor.bullet_dot", "Bullet · solid circle")}">•</button>
+                    <button type="button" class="creator-split-toggle" data-dropdown-toggle aria-label="${tFn("creator.editor.list_type", "Bullet options")}" aria-expanded="false">▾</button>
+                    <div class="creator-dropdown-menu" role="menu" hidden>
+                        <button type="button" role="menuitemradio" aria-checked="true" data-list-kind="dot">${tFn("creator.editor.bullet_dot", "Bullet · solid circle")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="circle">${tFn("creator.editor.bullet_circle", "Bullet · hollow circle")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="square">${tFn("creator.editor.bullet_square", "Bullet · square")}</button>
+                    </div>
+                </div>
+                <div class="creator-split-dropdown" data-split-dropdown>
+                    <button type="button" class="creator-split-main" data-list-apply="numbered" data-current-kind="number" title="${tFn("creator.editor.numbered", "Numbered")}" aria-label="${tFn("creator.editor.numbered", "Numbered")}">1.</button>
+                    <button type="button" class="creator-split-toggle" data-dropdown-toggle aria-label="${tFn("creator.editor.list_type", "Numbering options")}" aria-expanded="false">▾</button>
+                    <div class="creator-dropdown-menu" role="menu" hidden>
+                        <button type="button" role="menuitemradio" aria-checked="true" data-list-kind="number">${tFn("creator.editor.numbered", "Numbered")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="small-number">${tFn("creator.editor.small_numbered", "Small numbered")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="greek">${tFn("creator.editor.greek", "Greek · lower")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="lower-roman">${tFn("creator.editor.lower_roman", "Roman · lower")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="upper-roman">${tFn("creator.editor.upper_roman", "Roman · upper")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="lower-alpha">${tFn("creator.editor.lower_alpha", "Alphabet · lower")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-list-kind="upper-alpha">${tFn("creator.editor.upper_alpha", "Alphabet · upper")}</button>
+                    </div>
+                </div>
+                <button type="button" data-align="left" title="${tFn("creator.editor.align_left", "Align left")}">≡</button>
+                <button type="button" data-align="center" title="${tFn("creator.editor.align_center", "Align center")}">☰</button>
+                <button type="button" data-align="right" title="${tFn("creator.editor.align_right", "Align right")}">≡</button>
+                <button type="button" data-align="justify" title="${tFn("creator.editor.align_justify", "Justify")}">☷</button>
+                <button type="button" data-link-insert title="${tFn("creator.editor.insert_link", "Insert link")}">🔗</button>
+                <button type="button" data-link-remove title="${tFn("creator.editor.remove_link", "Remove link")}">⛓</button>
+                <select data-media-kind aria-label="${tFn("creator.editor.media_type", "Media type")}">
+                    <option value="image">${tFn("creator.editor.image", "Image")}</option>
+                    <option value="audio">${tFn("creator.editor.audio", "Audio")}</option>
+                    <option value="video">${tFn("creator.editor.video", "Video")}</option>
+                </select>
+                <div class="creator-split-dropdown" data-split-dropdown>
+                    <button type="button" class="creator-split-main" data-media-main data-current-action="upload" title="${tFn("creator.editor.media_upload", "Upload media")}">${tFn("creator.editor.media_upload", "Upload media")}</button>
+                    <button type="button" class="creator-split-toggle" data-dropdown-toggle aria-label="${tFn("creator.editor.media_type", "Media actions")}" aria-expanded="false">▾</button>
+                    <div class="creator-dropdown-menu" role="menu" hidden>
+                        <button type="button" role="menuitemradio" aria-checked="false" data-media-action="link">${tFn("creator.editor.media_link", "Insert media link")}</button>
+                        <button type="button" role="menuitemradio" aria-checked="true" data-media-action="upload">${tFn("creator.editor.media_upload", "Upload media")}</button>
+                    </div>
+                </div>
+                <button type="button" data-media-remove title="${tFn("creator.editor.media_remove", "Remove selected media")}">✕</button>
+                <button type="button" data-indent="1" title="${tFn("creator.editor.increase_indent", "Increase indent")}">⇥</button>
+                <button type="button" data-indent="-1" title="${tFn("creator.editor.decrease_indent", "Decrease indent")}">⇤</button>
+                <button type="button" data-fullscreen title="${tFn("creator.editor.fullscreen", "Fullscreen")}">${tFn("creator.editor.fullscreen", "Fullscreen")}</button>
+            </div>
+            <div class="content-editor creator-chapter-editor" data-chapter-editor contenteditable="true" spellcheck="true"></div>
+        </div><div class="field"><label>${tFn("creator.f.notes", "Ghi chú riêng")}</label><textarea name="notes">${esc(x.notes || "")}</textarea></div><div class="modal-foot"><button class="btn primary">${tFn("creator.f.save_ch", "Lưu chương")}</button></div></form>`;
     if (type === "relation")
         return `<form id="entityForm" class="form"><div class="form-row"><div class="field"><label>${tFn("creator.f.from", "Từ")}</label><input name="from" value="${esc(x.from || "")}" placeholder="${tFn("creator.f.from_ph", "Nhân vật / thế lực")}"></div><div class="field"><label>${tFn("creator.f.to", "Đến")}</label><input name="to" value="${esc(x.to || "")}" placeholder="${tFn("creator.f.from_ph", "Nhân vật / thế lực")}"></div></div><div class="field"><label>${tFn("creator.f.rel_type", "Loại quan hệ")}</label><input name="rtype" value="${esc(x.type || "")}" placeholder="${tFn("creator.f.rel_type_ph", "Bạn bè, thù địch, cấp dưới...")}"></div><div class="field"><label>${tFn("creator.form.desc", "Mô tả")}</label><textarea name="description">${esc(x.description || "")}</textarea></div><div class="modal-foot"><button class="btn primary">${tFn("creator.f.save_rel", "Lưu quan hệ")}</button></div></form>`;
     if (type === "skillset")
@@ -6270,7 +6829,7 @@ function entityForm(type, x, b) {
         const realmOpts = (b.realms || [])
             .map(
                 (r) =>
-                    `<option value="${r.id}" ${x.homeRealmId === r.id ? "selected" : ""}>${esc(r.name || tFn("creator.noname", "Không tên"))}</option>`,
+                    `<option value="${r.id}" ${x.homeRealmId === r.id ? "selected" : ""}>${esc(r.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
             )
             .join("");
         return `
@@ -6575,19 +7134,19 @@ function entityForm(type, x, b) {
         const realmOpts = (b.realms || [])
             .map(
                 (r) =>
-                    `<option value="realm:${r.id}" ${scopeVal === "realm:" + r.id ? "selected" : ""}>${esc(r.name || tFn("creator.noname", "Không tên"))}</option>`,
+                    `<option value="realm:${r.id}" ${scopeVal === "realm:" + r.id ? "selected" : ""}>${esc(r.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
             )
             .join("");
         const facOpts = (b.factions || [])
             .map(
                 (f) =>
-                    `<option value="faction:${f.id}" ${scopeVal === "faction:" + f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", "Không tên"))}</option>`,
+                    `<option value="faction:${f.id}" ${scopeVal === "faction:" + f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
             )
             .join("");
         const charOpts = (b.characters || [])
             .map(
                 (c) =>
-                    `<option value="${c.id}" ${x.establisherId === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", "Không tên"))}</option>`,
+                    `<option value="${c.id}" ${x.establisherId === c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
             )
             .join("");
         return `<form id="entityForm" class="form"><div class="field"><label>${tFn("creator.f.name", "Tên *")}</label><input name="name" value="${esc(x.name || "")}" required></div><div class="field"><label>${tFn("creator.f.rule_desc", "Mô tả luật lệ/quy tắc")}</label><textarea name="description">${esc(x.description || "")}</textarea></div><div class="field"><label>${tFn("creator.f.rule_punishment", "Hình phạt khi trái lệnh")}</label><input name="punishment" value="${esc(x.punishment || "")}" placeholder="${tFn("creator.f.rule_punishment_ph", "Ví dụ: Trục xuất khỏi tông môn")}"></div><div class="field" ${hideRealms && hideFactions ? 'style="display:none"' : ""}><label>${tFn("creator.f.rule_scope", "Vị diện / tổ chức nào có luật này")}</label><select name="rule_scope"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option><optgroup label="${tFn("creator.f.scope_realm_group", "Vị diện (Giới vực)")}">${realmOpts}</optgroup><optgroup label="${tFn("creator.f.scope_faction_group", "Tổ chức (Thế lực)")}">${facOpts}</optgroup></select></div><div class="field" id="ruleEstablisherWrap" ${scopeVal.startsWith("faction:") && !hideChars ? "" : 'style="display:none"'}><label>${tFn("creator.f.rule_establisher", "Ai đã thiết lập")}</label><select name="rule_establisher"><option value="">${tFn("creator.f.pick_none", "— Chọn —")}</option>${charOpts}</select></div><div class="modal-foot"><button class="btn primary">${tFn("creator.f.save", "Lưu")}</button></div></form>`;
@@ -6653,7 +7212,7 @@ async function removeEntity(type, id) {
         for (const r of b.rules || [])
             if (r.establisherId === id) r.establisherId = "";
     await putBook(b);
-    toast("Đã xóa");
+    toast(tFn("creator.toast.deleted", "Đã xóa"));
     render();
 }
 function updateChapterDeleteUi() {
@@ -6693,14 +7252,92 @@ async function deleteSelectedChapters() {
     );
     render();
 }
+async function renumberCreatorChapters() {
+    const list = $("#manageBody tbody[data-draglist='chapters']");
+    if (!list || !state.bookId) return;
+    const orderedIds = [...list.querySelectorAll("[data-dragrow]")].map(
+        (row) => row.dataset.dragrow,
+    );
+    if (!orderedIds.length) return;
+
+    const book = await getBook(state.bookId);
+    if (!book) return;
+    const chapters = Array.isArray(book.chapters) ? book.chapters : [];
+    const chapterById = new Map(
+        chapters.map((chapter) => [chapter.id, chapter]),
+    );
+    if (
+        orderedIds.length !== chapters.length ||
+        new Set(orderedIds).size !== orderedIds.length ||
+        orderedIds.some((id) => !chapterById.has(id))
+    ) {
+        toast(
+            tFn(
+                "creator.ch.renumber_error",
+                "Không thể xác định đầy đủ thứ tự chương để đánh số lại.",
+            ),
+        );
+        return;
+    }
+
+    const hasChanges = orderedIds.some(
+        (id, index) => Number(chapterById.get(id).number) !== index + 1,
+    );
+    if (!hasChanges) {
+        toast(
+            tFn(
+                "creator.ch.renumber_unchanged",
+                "Số chương đã liên tục, không cần thay đổi.",
+            ),
+        );
+        return;
+    }
+    if (
+        !confirm(
+            fmt(
+                tFn(
+                    "creator.confirm.ch_renumber",
+                    "Đánh số lại {0} chương theo thứ tự hiện tại trong danh sách? Tiêu đề và nội dung chương sẽ được giữ nguyên.",
+                ),
+                orderedIds.length,
+            ),
+        )
+    )
+        return;
+
+    orderedIds.forEach((id, index) => {
+        chapterById.get(id).number = index + 1;
+    });
+    book.updatedAt = now();
+    await putBook(book);
+    toast(
+        fmt(
+            tFn("creator.ch.renumber_done", "Đã đánh số lại {0} chương."),
+            orderedIds.length,
+        ),
+    );
+    render();
+}
 function openChapterView(id, opts = null) {
     creatorModalState = { kind: "chapterView", id };
-    getBook(state.bookId).then((b) => {
+    getBook(state.bookId).then(async (b) => {
         if (!b) return;
         const c = b.chapters.find((x) => x.id === id);
         if (!c) return;
         const m = $("#modal");
-        m.innerHTML = `<div class="modal-card"><div class="modal-head"><strong>${tFn("creator.unit.chapter_prefix", "Chương")} ${c.number}: ${esc(c.title || tFn("creator.ch.untitled", "Không tiêu đề"))}</strong><button class="icon-btn" onclick="modal.close()">×</button></div><div class="modal-body"><div class="muted" style="font-size:13px">${wordCount(c.content).toLocaleString(localeTag())} ${tFn("creator.unit.word", "từ")} · ${(c.content || "").length.toLocaleString(localeTag())} ${tFn("creator.unit.chars", "ký tự")} · ${tFn("creator.unit.updated", "cập nhật")} ${new Date(c.updatedAt).toLocaleString(localeTag())}</div><div class="chapter-view">${esc(c.content || "") || tFn("creator.ch.view_empty", "Chương đang trống.")}</div></div><div class="modal-foot"><button class="btn secondary" id="chapterViewEdit">${tFn("creator.ch.edit_ch", "Sửa chương")}</button><button class="btn ghost" onclick="modal.close()">${tFn("creator.modal.close", "Đóng")}</button></div></div>`;
+        const mediaRecords = await listCreatorMedia(b.id);
+        const mediaUrls = new Map();
+        for (const record of mediaRecords)
+            mediaUrls.set(record.path, URL.createObjectURL(record.blob));
+        const chapterHtml = CreatorChapterEditor.renderMarkup(c.content || "", {
+            mediaSrc: (source) => mediaUrls.get(source) || source,
+        });
+        m.innerHTML = `<div class="modal-card"><div class="modal-head"><strong>${tFn("creator.unit.chapter_prefix", "Chương")} ${c.number}: ${esc(c.title || tFn("creator.ch.untitled", "Không tiêu đề"))}</strong><button class="icon-btn" onclick="modal.close()">×</button></div><div class="modal-body"><div class="muted" style="font-size:13px">${wordCount(c.content).toLocaleString(localeTag())} ${tFn("creator.unit.word", "từ")} · ${(c.content || "").length.toLocaleString(localeTag())} ${tFn("creator.unit.chars", "ký tự")} · ${tFn("creator.unit.updated", "cập nhật")} ${new Date(c.updatedAt).toLocaleString(localeTag())}</div><div class="chapter-view">${chapterHtml || tFn("creator.ch.view_empty", "Chương đang trống.")}</div></div><div class="modal-foot"><button class="btn secondary" id="chapterViewEdit">${tFn("creator.ch.edit_ch", "Sửa chương")}</button><button class="btn ghost" onclick="modal.close()">${tFn("creator.modal.close", "Đóng")}</button></div></div>`;
+        m.addEventListener(
+            "close",
+            () => mediaUrls.forEach((url) => URL.revokeObjectURL(url)),
+            { once: true },
+        );
         if (!m.open) m.showModal();
         $("#chapterViewEdit").onclick = () => {
             m.close();
@@ -6723,7 +7360,7 @@ function arcTargetLabel(b, target) {
     if (kind === "arc") {
         const a = (b.arcs || []).find((x) => x.id === ref);
         return a
-            ? `${tFn("creator.tl.prefix_arc", "Arc: ")}${a.title || tFn("creator.noname", "Không tên")}`
+            ? `${tFn("creator.tl.prefix_arc", "Arc: ")}${a.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên"))}`
             : tFn("creator.arc.miss_arc", "(arc không tồn tại)");
     }
     return t;
@@ -6756,7 +7393,7 @@ function arcTlTargetOptions(b, arcId, childRefs, current) {
             if (sa)
                 opts.push({
                     v: "arc:" + sa.id,
-                    label: `${tFn("creator.tl.prefix_arc", "Arc: ")}${sa.title || tFn("creator.noname", "Không tên")}`,
+                    label: `${tFn("creator.tl.prefix_arc", "Arc: ")}${sa.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên"))}`,
                 });
         }
     }
@@ -6908,8 +7545,8 @@ function openArcModal(id = null, opts = null) {
             const label = arcTargetLabel(b, (c.kind || "arc") + ":" + c.ref);
             const removeBtn = `<button type="button" class="btn small ghost" data-removeexistchild="${c.id}" title="${tFn(
                 "creator.arc.unlink",
-                "Gỡ",
-            )}">${tFn("creator.arc.unlink", "Gỡ")}</button>`;
+                tFn("creator.timeline.remove", "Gỡ"),
+            )}">${tFn("creator.arc.unlink", tFn("creator.timeline.remove", "Gỡ"))}</button>`;
             return `<div data-echild="${c.id}" style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="badge">${
                 c.kind === "chapter"
                     ? tFn("creator.unit.chapter", "chương")
@@ -6928,7 +7565,10 @@ function openArcModal(id = null, opts = null) {
                     ? kept.map(existingChildRowHTML).join("") ||
                       `<div class="muted">${tFn(
                           "creator.arc.children_empty",
-                          "Chưa chứa chương hoặc arc nào.",
+                          tFn(
+                              "creator.timeline.empty",
+                              "Chưa chứa chương hoặc arc nào.",
+                          ),
                       )}</div>`
                     : "";
             }
@@ -7017,11 +7657,17 @@ function openArcModal(id = null, opts = null) {
                     kind === "chapter"
                         ? tFn(
                               "creator.arc.none_ch",
-                              "Tất cả chương đã nằm trong arc này",
+                              tFn(
+                                  "creator.timeline.all_chapters_in_arc",
+                                  "Tất cả chương đã nằm trong arc này",
+                              ),
                           )
                         : tFn(
                               "creator.arc.none_arc",
-                              "Không còn arc hợp lệ để lồng vào (tránh vòng lặp)",
+                              tFn(
+                                  "creator.timeline.no_valid_nested_arc",
+                                  "Không còn arc hợp lệ để lồng vào (tránh vòng lặp)",
+                              ),
                           ),
                 );
                 dialog.close();
@@ -7032,11 +7678,11 @@ function openArcModal(id = null, opts = null) {
                 keepRef && candidates.some((c) => c.id === keepRef)
                     ? keepRef
                     : "";
-            dialog.innerHTML = `<div class="modal-card"><div class="modal-head"><strong>${kind === "chapter" ? tFn("creator.arc.pick_ch", "Thêm chương vào") : tFn("creator.arc.pick_arc", "Lồng arc vào")} ${esc(arc ? arc.title || tFn("creator.noname", "Không tên") : tFn("creator.arc.this_arc", "Arc này"))}</strong><button type="button" class="icon-btn" data-close>×</button></div><div class="modal-body"><form id="arcFormPick" class="form"><div class="field"><label>${kind === "chapter" ? tFn("creator.ch.sel_one", "Chọn chương") : tFn("creator.arc.pick_label", "Chọn arc")}</label><select name="ref" required>${candidates
+            dialog.innerHTML = `<div class="modal-card"><div class="modal-head"><strong>${kind === "chapter" ? tFn("creator.arc.pick_ch", "Thêm chương vào") : tFn("creator.arc.pick_arc", "Lồng arc vào")} ${esc(arc ? arc.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")) : tFn("creator.arc.this_arc", "Arc này"))}</strong><button type="button" class="icon-btn" data-close>×</button></div><div class="modal-body"><form id="arcFormPick" class="form"><div class="field"><label>${kind === "chapter" ? tFn("creator.ch.sel_one", "Chọn chương") : tFn("creator.arc.pick_label", "Chọn arc")}</label><select name="ref" required>${candidates
                 .map((c) =>
                     kind === "chapter"
                         ? `<option value="${c.id}" ${keep === c.id ? "selected" : ""}>${tFn("creator.unit.chapter_prefix", "Chương")} ${c.number}: ${esc(c.title || tFn("creator.ch.untitled", "Không tiêu đề"))}</option>`
-                        : `<option value="${c.id}" ${keep === c.id ? "selected" : ""}>${esc(c.title || tFn("creator.noname", "Không tên"))}</option>`,
+                        : `<option value="${c.id}" ${keep === c.id ? "selected" : ""}>${esc(c.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
                 )
                 .join(
                     "",
@@ -7065,7 +7711,13 @@ function openArcModal(id = null, opts = null) {
                               );
                               return a
                                   ? a.title ||
-                                        tFn("creator.noname", "Không tên")
+                                        tFn(
+                                            "creator.noname",
+                                            tFn(
+                                                "creator.common.unnamed",
+                                                "Không tên",
+                                            ),
+                                        )
                                   : ref;
                           })();
                 addPendingChild(kind, ref, label);
@@ -7312,11 +7964,17 @@ function openArcChildPicker(arcId, kind, opts = null) {
                 kind === "chapter"
                     ? tFn(
                           "creator.arc.none_ch",
-                          "Tất cả chương đã nằm trong arc này",
+                          tFn(
+                              "creator.timeline.all_chapters_in_arc",
+                              "Tất cả chương đã nằm trong arc này",
+                          ),
                       )
                     : tFn(
                           "creator.arc.none_arc",
-                          "Không còn arc hợp lệ để lồng vào (tránh vòng lặp)",
+                          tFn(
+                              "creator.timeline.no_valid_nested_arc",
+                              "Không còn arc hợp lệ để lồng vào (tránh vòng lặp)",
+                          ),
                       ),
             );
             return;
@@ -7325,11 +7983,11 @@ function openArcChildPicker(arcId, kind, opts = null) {
             .map((c) =>
                 kind === "chapter"
                     ? `<option value="${c.id}">${tFn("creator.unit.chapter_prefix", "Chương")} ${c.number}: ${esc(c.title || tFn("creator.ch.untitled", "Không tiêu đề"))}</option>`
-                    : `<option value="${c.id}">${esc(c.title || tFn("creator.noname", "Không tên"))}</option>`,
+                    : `<option value="${c.id}">${esc(c.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
             )
             .join("");
         const m = $("#modal");
-        m.innerHTML = `<div class="modal-card"><div class="modal-head"><strong>${kind === "chapter" ? tFn("creator.arc.pick_ch", "Thêm chương vào") : tFn("creator.arc.pick_arc", "Lồng arc vào")} "${esc(arc.title || tFn("creator.noname", "Không tên"))}"</strong><button class="icon-btn" onclick="modal.close()">×</button></div><div class="modal-body"><form id="arcChildForm" class="form"><div class="field"><label>${kind === "chapter" ? tFn("creator.ch.sel_one", "Chọn chương") : tFn("creator.arc.pick_label", "Chọn arc")}</label><select name="ref" required>${options}</select></div><div class="modal-foot"><button class="btn primary">${tFn("creator.arc.pick_save", "Thêm vào arc")}</button></div></form></div></div>`;
+        m.innerHTML = `<div class="modal-card"><div class="modal-head"><strong>${kind === "chapter" ? tFn("creator.arc.pick_ch", "Thêm chương vào") : tFn("creator.arc.pick_arc", "Lồng arc vào")} "${esc(arc.title || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}"</strong><button class="icon-btn" onclick="modal.close()">×</button></div><div class="modal-body"><form id="arcChildForm" class="form"><div class="field"><label>${kind === "chapter" ? tFn("creator.ch.sel_one", "Chọn chương") : tFn("creator.arc.pick_label", "Chọn arc")}</label><select name="ref" required>${options}</select></div><div class="modal-foot"><button class="btn primary">${tFn("creator.arc.pick_save", "Thêm vào arc")}</button></div></form></div></div>`;
         if (!m.open) m.showModal();
         if (opts && opts.preserve) creatorRestoreModalInputs(m, opts.preserve);
         $("#arcChildForm").onsubmit = async (e) => {
@@ -7359,7 +8017,10 @@ async function deleteArc(id) {
         !confirm(
             tFn(
                 "creator.arc.confirm_del",
-                "Xóa arc này? Các chương bên trong sẽ không bị xóa.",
+                tFn(
+                    "creator.timeline.delete_arc_confirm",
+                    "Xóa arc này? Các chương bên trong sẽ không bị xóa.",
+                ),
             ),
         )
     )
@@ -7392,7 +8053,7 @@ function applyTimelineOrder(b, ids) {
 function dragRowHTML(html, id) {
     const handle = `<span class="drag-handle" data-draghandle title="${tFn(
         "creator.drag.hint",
-        "Kéo để di chuyển thứ tự",
+        tFn("creator.timeline.drag_hint", "Kéo để di chuyển thứ tự"),
     )}">⁝⁝</span>`;
     return html
         .replace(
@@ -7531,7 +8192,11 @@ function openTimelineModal(id = null, presetTarget = null, opts = null) {
                 v: "arc:" + a.id,
                 label:
                     tFn("creator.tl.prefix_arc", "Arc: ") +
-                    (a.title || tFn("creator.noname", "Không tên")),
+                    (a.title ||
+                        tFn(
+                            "creator.noname",
+                            tFn("creator.common.unnamed", "Không tên"),
+                        )),
             })),
             ...[...b.chapters]
                 .sort((x, y) => x.number - y.number)
@@ -7544,7 +8209,10 @@ function openTimelineModal(id = null, presetTarget = null, opts = null) {
             toast(
                 tFn(
                     "creator.tl.need_target",
-                    "Cần có chương hoặc arc trước khi thêm timeline",
+                    tFn(
+                        "creator.timeline.need_chapter_or_arc",
+                        "Cần có chương hoặc arc trước khi thêm timeline",
+                    ),
                 ),
             );
             return;
@@ -7797,14 +8465,14 @@ function relEndpointOptionsHTML(b, selected) {
         html += `<optgroup label="${tFn("creator.tab.characters", "Nhân vật")}">${chars
             .map(
                 (c) =>
-                    `<option value="c:${c.id}" ${selected === "c:" + c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", "Không tên"))}</option>`,
+                    `<option value="c:${c.id}" ${selected === "c:" + c.id ? "selected" : ""}>${esc(c.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
             )
             .join("")}</optgroup>`;
     if (factions.length)
         html += `<optgroup label="${tFn("creator.tab.factions", "Thế lực")}">${factions
             .map(
                 (f) =>
-                    `<option value="f:${f.id}" ${selected === "f:" + f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", "Không tên"))}</option>`,
+                    `<option value="f:${f.id}" ${selected === "f:" + f.id ? "selected" : ""}>${esc(f.name || tFn("creator.noname", tFn("creator.common.unnamed", "Không tên")))}</option>`,
             )
             .join("")}</optgroup>`;
 
@@ -8784,13 +9452,19 @@ function openRelationDialog(
                     ? ""
                     : tFn(
                           "creator.rel.invalid_empty",
-                          "Bắt buộc chọn nhân vật / thế lực",
+                          tFn(
+                              "creator.relation.required_entity",
+                              "Bắt buộc chọn nhân vật / thế lực",
+                          ),
                       );
                 $("#relErrTo").textContent = toKey
                     ? ""
                     : tFn(
                           "creator.rel.invalid_empty",
-                          "Bắt buộc chọn nhân vật / thế lực",
+                          tFn(
+                              "creator.relation.required_entity",
+                              "Bắt buộc chọn nhân vật / thế lực",
+                          ),
                       );
                 toast(
                     tFn("creator.rel.need_ends", "Chọn cả hai đầu mối quan hệ"),
@@ -8801,7 +9475,10 @@ function openRelationDialog(
                 toast(
                     tFn(
                         "creator.rel.invalid_same",
-                        "Không thể tạo quan hệ với chính mình",
+                        tFn(
+                            "creator.relation.self",
+                            "Không thể tạo quan hệ với chính mình",
+                        ),
                     ),
                 );
                 return;
@@ -8830,7 +9507,10 @@ function openRelationDialog(
                 toast(
                     tFn(
                         "creator.rel.need_chapter",
-                        "Cần ít nhất một chương để đặt mốc quan hệ.",
+                        tFn(
+                            "creator.relation.need_chapter",
+                            "Cần ít nhất một chương để đặt mốc quan hệ.",
+                        ),
                     ),
                 );
                 return;
@@ -8866,16 +9546,28 @@ function openRelationDialog(
     });
 }
 async function download(blob, name) {
-    if (await capacitorFile.downloadFile(blob, name)) {
-        return;
-        return;
+    // Blob strings are encoded as UTF-8 by the platform. Keep the original
+    // bytes for already-built DOCX/EPUB/PDF payloads.
+    if (isCreatorNativePlatform()) {
+        try {
+            if (await capacitorFile.downloadFile(blob, name)) return true;
+        } catch (error) {
+            console.warn(
+                "[CREATOR][EXPORT] Native download failed; using browser fallback.",
+                error,
+            );
+        }
     }
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = name;
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
     anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return true;
 }
 function bookText(b) {
     let out = `${b.title}\n\n${b.description || ""}\n\n${"=".repeat(70)}\n`;
@@ -8959,6 +9651,19 @@ async function exportCreator() {
         out.images = out.images || {};
         out.images[k] = { filename: k.split("/").pop() };
     });
+    var chapterMedia = await listCreatorMedia(b.id);
+    out.media = chapterMedia.map(function (record) {
+        return {
+            id: record.id,
+            path: record.path,
+            mime: record.mime,
+            kind: record.kind,
+            name: record.name,
+        };
+    });
+    chapterMedia.forEach(function (record) {
+        zip.file(String(record.path || "").replace(/^\.\//, ""), record.blob);
+    });
     zip.file("novel.json", JSON.stringify(out, null, 2));
     Object.keys(images).forEach(function (p) {
         var b64 = images[p].split(",")[1];
@@ -8998,7 +9703,10 @@ async function importCreator(e) {
             throw new Error(
                 tFn(
                     "creator.toast.bad_creator",
-                    "File .creator không hợp lệ: thiếu novel.json",
+                    tFn(
+                        "creator.exp.invalid_creator",
+                        "File .creator không hợp lệ: thiếu novel.json",
+                    ),
                 ),
             );
         var jsonText = await njf.async("string");
@@ -9056,6 +9764,32 @@ async function importCreator(e) {
                         }
                     }
                 }
+            }
+        }
+        if (Array.isArray(data.media)) {
+            for (const media of data.media) {
+                const mediaPath = String(media.path || "").replace(/^\.\//, "");
+                if (
+                    !mediaPath.startsWith("media/") ||
+                    mediaPath.split("/").includes("..")
+                )
+                    continue;
+                const mediaEntry = zip.file(mediaPath);
+                if (!mediaEntry) continue;
+                const blob = await mediaEntry.async("blob");
+                await putCreatorMediaRecord({
+                    id: media.id || uid(),
+                    bookId: data.id,
+                    path: "./" + mediaPath,
+                    mime: media.mime || blob.type || "application/octet-stream",
+                    kind:
+                        media.kind ||
+                        String(media.mime || "").split("/")[0] ||
+                        "image",
+                    name: media.name || mediaPath.split("/").pop(),
+                    blob,
+                    createdAt: now(),
+                });
             }
         }
         await putBook(normalizeBook(data));
@@ -9515,7 +10249,7 @@ function creatorAppendixEntityPage(st, src, href, opts) {
     const titleLabel =
         String(src.name || src.title || "").trim() ||
         opts.fallbackTitle ||
-        "Không tên";
+        tFn("creator.common.unnamed", "Không tên");
     const parts = href.split("/");
     const dir = parts.slice(0, -1).join("/");
     const base = (parts[parts.length - 1] || "").replace(/\.xhtml$/i, "");
@@ -9913,7 +10647,7 @@ function creatorSystemRowsHTML(kind, list, book) {
                 })
                 .join("");
             html = statRows
-                ? `<div style="margin: 0.3em 0;"><span style="font-weight:600;">Stats</span><ul style="margin: 0.2em 0 0 0; padding-left: 1.2em;">${statRows}</ul></div>`
+                ? `<div style="margin: 0.3em 0;"><span style="font-weight:600;">${creatorHtmlText(tFn("creator.sys.tab_stats", "Stats"))}</span><ul style="margin: 0.2em 0 0 0; padding-left: 1.2em;">${statRows}</ul></div>`
                 : "";
         }
         const desc = creatorWikiText(item.description);
@@ -10036,12 +10770,18 @@ function buildCreatorSystemsAppendixSection(st) {
         ["stats", tFn("creator.sys.tab_stats", "Stats"), sys.stats],
         [
             "resources",
-            tFn("creator.sys.tab_resources", "Tài nguyên"),
+            tFn(
+                "creator.sys.tab_resources",
+                tFn("creator.sys.resources", "Tài nguyên"),
+            ),
             sys.resources,
         ],
         [
             "currencies",
-            tFn("creator.sys.tab_currencies", "Tiền tệ"),
+            tFn(
+                "creator.sys.tab_currencies",
+                tFn("creator.sys.currencies", "Tiền tệ"),
+            ),
             sys.currencies,
         ],
         [
@@ -10326,7 +11066,10 @@ async function createCreatorParserZip(book, config, options = {}) {
         throw new Error(
             tFn(
                 "creator.exp.need_jszip_epub",
-                "EPUB export cần JSZip. Hãy mở trang khi có Internet để tải thư viện.",
+                tFn(
+                    "creator.exp.need_jszip_epub",
+                    "EPUB export cần JSZip. Hãy mở trang khi có Internet để tải thư viện.",
+                ),
             ),
         );
     }
@@ -10343,6 +11086,10 @@ async function createCreatorParserZip(book, config, options = {}) {
         (a, b) => (a.number || 0) - (b.number || 0),
     );
     const paths = new Map();
+    const chapterMedia = await listCreatorMedia(book.id);
+    chapterMedia.forEach((record) =>
+        zip.file(String(record.path || "").replace(/^\.\//, ""), record.blob),
+    );
     const custom = config.custom_toc && config.custom_toc.enabled;
 
     if (custom) {
@@ -10394,10 +11141,30 @@ async function createCreatorParserZip(book, config, options = {}) {
             /\r\n?/g,
             "\n",
         );
-        const bodyContent = creatorHtmlText(rawContent).replace(/\n/g, "<br/>");
+        const bodyContent = CreatorChapterEditor.renderMarkup(rawContent, {
+            xhtml: /\.xhtml$/i.test(filePath),
+            // EPUB/Kindle output keeps Creator's inline formatting spans.
+            // Do not convert these runs to semantic b/u/i/s tags.
+            mediaSrc: (source) => creatorRelativeMediaPath(filePath, source),
+        });
+        const inlineStyle = [
+            "body{font-family:serif;line-height:1.55}",
+            ".creator-inline-text{display:inline}",
+            ".creator-inline-bold{font-weight:700}",
+            ".creator-inline-italic{font-style:italic}",
+            ".creator-inline-underline{text-decoration:underline}",
+            ".creator-inline-strike{text-decoration:line-through}",
+            ".creator-inline-underline.creator-inline-strike{text-decoration:underline line-through}",
+            "h1{text-align:center;margin:2em 0}",
+            "p{white-space:pre-wrap;text-align:justify;margin:0 0 .7em}",
+            "blockquote{margin:1em 2em;padding-left:1em;border-left:2px solid #888}",
+            "img,video{max-width:100%;height:auto}",
+            "audio{max-width:100%}",
+            "ul,ol{padding-left:2em}"
+        ].join("");
         zip.file(
             filePath,
-            `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${escapedTitle}</title></head><body><h1>${escapedTitle}</h1><div class="chapter-content">${bodyContent}</div></body></html>`,
+            `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${escapedTitle}</title><style type="text/css">${inlineStyle}</style></head><body><h1>${escapedTitle}</h1><div class="chapter-content">${bodyContent}</div></body></html>`,
         );
     });
 
@@ -10517,7 +11284,7 @@ async function createCreatorParserZip(book, config, options = {}) {
 }
 function openCreationConfiguration(b) {
     const modal = $("#modal");
-    modal.innerHTML = `<div class="modal-card" style="width:min(1100px,96vw);height:90vh;padding:0;overflow:hidden"><div class="modal-head"><strong>${tFn("creator.epub.config_title", "Cấu hình EPUB")}</strong><button class="icon-btn" id="creationConfigClose">×</button></div><iframe id="creationConfigFrame" title="EPUB configuration" style="width:100%;height:calc(100% - 55px);border:0"></iframe></div>`;
+    modal.innerHTML = `<div class="modal-card" style="width:min(1100px,96vw);height:90vh;padding:0;overflow:hidden"><div class="modal-head"><strong>${tFn("creator.epub.config_title", "Cấu hình EPUB")}</strong><button class="icon-btn" id="creationConfigClose">×</button></div><iframe id="creationConfigFrame" title="${tFn("creator.epub.config_title", "EPUB configuration")}" style="width:100%;height:calc(100% - 55px);border:0"></iframe></div>`;
     modal.showModal();
     $("#creationConfigClose").onclick = () => modal.close();
     const frame = $("#creationConfigFrame");
@@ -10566,10 +11333,357 @@ function openCreationConfiguration(b) {
     frame.src =
         "../mdt/library/creation_tools/configuration/index.html?from=creator";
 }
+function creatorWordEscape(value) {
+    return String(value === undefined || value === null ? "" : value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+function creatorWordXmlEscape(value) {
+    const source = String(value === undefined || value === null ? "" : value);
+    // XML 1.0 permits TAB, LF and CR but not the other C0 control characters.
+    const clean = Array.from(source)
+        .filter((character) => {
+            const code = character.charCodeAt(0);
+            return code === 9 || code === 10 || code === 13 || code >= 32;
+        })
+        .join("");
+    return clean
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&apos;");
+}
+function creatorWordXmlRun(text, style) {
+    const value = creatorWordXmlEscape(text);
+    const pStyle = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : "";
+    return `<w:p>${pStyle}<w:r><w:t xml:space="preserve">${value}</w:t></w:r></w:p>`;
+}
+function creatorWordRunFromNode(node, inherited = {}, mediaContext = null) {
+    if (node.nodeType === 3) {
+        const value = creatorWordXmlEscape(node.nodeValue || "");
+        if (!value) return "";
+        const props = [
+            '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman"/>',
+            `<w:sz w:val="${Number(inherited.size) || 24}"/>`,
+            inherited.bold ? "<w:b/>" : "",
+            inherited.italic ? "<w:i/>" : "",
+            inherited.underline ? '<w:u w:val="single"/>' : "",
+            inherited.strike ? "<w:strike/>" : "",
+        ].join("");
+        return `<w:r>${props ? `<w:rPr>${props}</w:rPr>` : ""}<w:t xml:space="preserve">${value}</w:t></w:r>`;
+    }
+    if (node.nodeType !== 1) return "";
+    const tag = String(node.localName || "").toLowerCase();
+    if (tag === "img" && mediaContext) {
+        const image = mediaContext.images.get(node.getAttribute("src") || "");
+        if (!image) {
+            const alt = creatorWordXmlEscape(node.getAttribute("alt") || "");
+            return alt ? `<w:r><w:t xml:space="preserve">[${alt}]</w:t></w:r>` : "";
+        }
+        const drawingId = mediaContext.nextDrawingId++;
+        return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${image.cx}" cy="${image.cy}"/><wp:docPr id="${drawingId}" name="${creatorWordXmlEscape(image.name)}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${drawingId}" name="${creatorWordXmlEscape(image.name)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${image.relationshipId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${image.cx}" cy="${image.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    }
+    const next = { ...inherited };
+    const classes = node.classList || { contains: () => false };
+    const style = node.style || {};
+    next.bold = !!next.bold || ["b", "strong"].includes(tag) || classes.contains("creator-inline-bold") || style.fontWeight === "bold" || Number(style.fontWeight) >= 600;
+    next.italic = !!next.italic || ["i", "em"].includes(tag) || classes.contains("creator-inline-italic") || ["italic", "oblique"].includes(style.fontStyle);
+    next.underline = !!next.underline || tag === "u" || classes.contains("creator-inline-underline") || /underline/i.test(style.textDecorationLine || style.textDecoration || "");
+    next.strike = !!next.strike || ["s", "strike", "del"].includes(tag) || classes.contains("creator-inline-strike") || /line-through/i.test(style.textDecorationLine || style.textDecoration || "");
+    if (tag === "br") return "<w:r><w:br/></w:r>";
+    return Array.from(node.childNodes).map(child => creatorWordRunFromNode(child, next, mediaContext)).join("");
+}
+async function creatorWordPrepareImages(html) {
+    const parsed = new DOMParser().parseFromString(String(html || ""), "text/html");
+    const images = new Map();
+    const files = [];
+    let relationshipIndex = 1;
+    for (const node of Array.from(parsed.querySelectorAll("img"))) {
+        const source = node.getAttribute("src") || "";
+        const match = source.match(/^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=]+)$/i);
+        if (!match || images.has(source)) continue;
+        let mime = match[1].toLowerCase();
+        let bytes = Uint8Array.from(atob(match[2]), character => character.charCodeAt(0));
+        let width = 1200, height = 800;
+        const nativeWordFormats = ["image/png", "image/jpeg", "image/gif", "image/bmp"];
+        try {
+            const bitmap = await createImageBitmap(new Blob([bytes], { type: mime }));
+            width = bitmap.width || width;
+            height = bitmap.height || height;
+            if (!nativeWordFormats.includes(mime)) {
+                const canvas = document.createElement("canvas");
+                canvas.width = width;
+                canvas.height = height;
+                const context = canvas.getContext("2d");
+                if (!context) throw new Error("Canvas 2D context is unavailable");
+                context.drawImage(bitmap, 0, 0);
+                const converted = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+                if (!converted) throw new Error("Image conversion failed");
+                bytes = new Uint8Array(await converted.arrayBuffer());
+                mime = "image/png";
+            }
+            bitmap.close?.();
+        } catch (_) {
+            if (!nativeWordFormats.includes(mime)) continue;
+        }
+        const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
+        const scale = Math.min((5.8 * 96) / width, (8.2 * 96) / height, 1);
+        const cx = Math.max(1, Math.round(width * scale * 914400 / 96));
+        const cy = Math.max(1, Math.round(height * scale * 914400 / 96));
+        const fileName = `image${files.length + 1}.${extension}`;
+        const relationshipId = `rIdImage${relationshipIndex++}`;
+        images.set(source, { fileName, relationshipId, cx, cy, name: node.getAttribute("alt") || fileName });
+        files.push({ fileName, relationshipId, mime, bytes });
+    }
+    return { images, files, nextDrawingId: 1 };
+}
+function creatorWordParagraphFromNode(node, context = {}, mediaContext = null) {
+    const tag = String(node.localName || "").toLowerCase();
+    const classes = node.classList || { contains: () => false };
+    const isBookTitle = classes.contains("book-title");
+    const isBookDescription = classes.contains("book-description");
+    const isChapterTitle = context.chapter && tag === "h1";
+    const isChapterBody = context.chapterContent || context.chapter;
+    const align = isBookTitle || isBookDescription || isChapterTitle
+        ? "center"
+        : isChapterBody ? "both"
+        : ["left", "center", "right", "justify"].includes(node.style?.textAlign)
+            ? (node.style.textAlign === "justify" ? "both" : node.style.textAlign) : "";
+    const indent = Math.max(0, Math.min(12, Number(node.getAttribute?.("data-indent")) || 0));
+    const pParts = [];
+    if (isChapterTitle) pParts.push("<w:pageBreakBefore/>");
+    if (align) pParts.push(`<w:jc w:val="${align}"/>`);
+    if (indent) pParts.push(`<w:ind w:left="${indent * 360}"/>`);
+    if (isBookTitle) pParts.push('<w:spacing w:before="4800" w:after="360"/>');
+    else if (isChapterTitle) pParts.push('<w:spacing w:after="560"/>');
+    else if (isChapterBody) pParts.push('<w:spacing w:after="160" w:line="384" w:lineRule="auto"/>');
+    const runStyle = isBookTitle ? { size: 44, bold: true } : isChapterTitle ? { size: 32, bold: true } : { size: 24 };
+    const content = Array.from(node.childNodes || []).map(child => creatorWordRunFromNode(child, runStyle, mediaContext)).join("") || "<w:r><w:t></w:t></w:r>";
+    return `<w:p>${pParts.length ? `<w:pPr>${pParts.join("")}</w:pPr>` : ""}${content}</w:p>`;
+}
+function creatorWordDocumentBody(html, mediaContext = null) {
+    const parsed = new DOMParser().parseFromString(String(html || ""), "text/html");
+    const output = [];
+    const append = (node, context = {}) => {
+        if (node.nodeType === 3) {
+            if (node.nodeValue.trim()) output.push(creatorWordParagraphFromNode(node, context, mediaContext));
+            return;
+        }
+        if (node.nodeType !== 1) return;
+        const tag = String(node.localName || "").toLowerCase();
+        const classes = node.classList || { contains: () => false };
+        if (tag === "section" && classes.contains("chapter")) {
+            Array.from(node.childNodes).forEach(child => append(child, { chapter: true }));
+            return;
+        }
+        if (tag === "div" && classes.contains("chapter-content")) {
+            Array.from(node.childNodes).forEach(child => append(child, { ...context, chapterContent: true }));
+            return;
+        }
+        if (["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "li", "figure"].includes(tag)) {
+            output.push(creatorWordParagraphFromNode(node, context, mediaContext));
+            return;
+        }
+        if (["ul", "ol"].includes(tag)) {
+            Array.from(node.children).forEach(item => {
+                if (item.localName?.toLowerCase() !== "li") return;
+                const bullet = document.createTextNode(tag === "ol" ? "1. " : "• ");
+                const runs = creatorWordRunFromNode(bullet, {}, mediaContext) + Array.from(item.childNodes).map(child => creatorWordRunFromNode(child, {}, mediaContext)).join("");
+                output.push(`<w:p><w:pPr><w:ind w:left="720"/></w:pPr>${runs}</w:p>`);
+            });
+            return;
+        }
+        if (["div", "section", "article", "header", "footer"].includes(tag)) {
+            const hasBlocks = Array.from(node.children).some(child => /^(p|h[1-6]|blockquote|ul|ol|div|section|li|figure)$/.test(child.localName.toLowerCase()));
+            if (hasBlocks) Array.from(node.childNodes).forEach(child => append(child, context));
+            else output.push(creatorWordParagraphFromNode(node, context, mediaContext));
+            return;
+        }
+        if (["html", "body"].includes(tag)) Array.from(node.childNodes).forEach(child => append(child, context));
+        else output.push(creatorWordParagraphFromNode(node, context, mediaContext));
+    };
+    Array.from(parsed.body.childNodes).forEach(node => append(node));
+    return output.join("") || "<w:p><w:r><w:t></w:t></w:r></w:p>";
+}
+function creatorWordSemanticHTML(html) {
+    const parsed = new DOMParser().parseFromString(String(html || ""), "text/html");
+    parsed.querySelectorAll("span.creator-inline-text, span.creator-inline-bold, span.creator-inline-italic, span.creator-inline-underline, span.creator-inline-strike").forEach(span => {
+        const classes = span.classList;
+        let output = span.innerHTML;
+        if (classes.contains("creator-inline-bold")) output = `<strong>${output}</strong>`;
+        if (classes.contains("creator-inline-italic")) output = `<em>${output}</em>`;
+        if (classes.contains("creator-inline-underline")) output = `<u>${output}</u>`;
+        if (classes.contains("creator-inline-strike")) output = `<s>${output}</s>`;
+        const wrapper = parsed.createElement("span");
+        if (span.hasAttribute("style")) wrapper.setAttribute("style", span.getAttribute("style"));
+        wrapper.innerHTML = output;
+        span.replaceWith(span.hasAttribute("style") ? wrapper : wrapper.childNodes.length === 1 ? wrapper.firstChild : wrapper);
+    });
+    return parsed.body.innerHTML;
+}
+async function exportCreatorWord(b, base, format) {
+    const chapters = [...(b.chapters || [])].sort(
+        (a, z) => (a.number || 0) - (z.number || 0),
+    );
+    const chapterSections = [];
+    const mediaDataUrls = await creatorLoadMediaDataUrls(b.id);
+    for (const chapter of chapters) {
+        const content = await creatorChapterHTMLForDocument(
+            b.id,
+            chapter.content || "",
+            mediaDataUrls,
+        );
+        chapterSections.push(
+            '<section class="chapter"><h1>CHƯƠNG ' +
+                (Number(chapter.number) || "") +
+                ": " +
+                creatorWordEscape(chapter.title || "") +
+                '</h1><div class="chapter-content">' +
+                content +
+                "</div></section>",
+        );
+    }
+    const html =
+        '<!doctype html><html><head><meta charset="utf-8"><title>' +
+        creatorWordEscape(b.title) +
+        '</title><style>body{font-family:"Times New Roman",serif;font-size:12pt;line-height:1.6;color:#111}.creator-inline-bold{font-weight:700}.creator-inline-italic{font-style:italic}.creator-inline-underline{text-decoration-line:underline}.creator-inline-strike{text-decoration-line:line-through}.creator-inline-underline.creator-inline-strike{text-decoration-line:underline line-through}h1{text-align:center;font-size:16pt;margin:0 0 28pt}.book-title{text-align:center;font-size:22pt;font-weight:bold;margin:35% 0 18pt}.book-description{white-space:pre-wrap;text-align:center}.chapter{page-break-before:always}.chapter-content p{white-space:pre-wrap;text-align:justify;margin:0 0 8pt}.chapter-content blockquote{margin:10pt 2em;padding-left:12pt;border-left:2px solid #888}.chapter-content img,.chapter-content video{max-width:100%;height:auto}.chapter-content audio{max-width:100%}ul,ol{padding-left:2em}a{color:#0563c1;text-decoration:underline}</style></head><body><h1 class="book-title">' +
+        creatorWordEscape(b.title) +
+        '</h1><p class="book-description">' +
+        creatorWordEscape(b.description || "") +
+        "</p>" +
+        chapterSections.join("") +
+        "</body></html>";
+    if (format === "doc") {
+        const wordHtml = creatorWordSemanticHTML(html);
+        await download(
+            new Blob(["\uFEFF", wordHtml], {
+                type: "application/msword;charset=utf-8",
+            }),
+            base + ".doc",
+        );
+        return;
+    }
+    if (!window.JSZip) {
+        alert(
+            tFn(
+                "creator.exp.need_jszip_docx",
+                "Xuất DOCX cần JSZip. Hãy mở trang khi có Internet để tải thư viện.",
+            ),
+        );
+        return;
+    }
+    const zip = new JSZip();
+    const mediaContext = await creatorWordPrepareImages(html);
+    const imageContentTypes = [...new Set(mediaContext.files.map(file => file.mime))]
+        .map(mime => {
+            const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
+            return `<Default Extension="${extension}" ContentType="${mime}"/>`;
+        }).join("");
+    zip.file(
+        "[Content_Types].xml",
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="html" ContentType="text/html"/>' +
+        imageContentTypes +
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>',
+    );
+    zip.folder("_rels").file(
+        ".rels",
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>',
+    );
+    const wordBody = creatorWordDocumentBody(html, mediaContext);
+    const wordFolder = zip.folder("word");
+    wordFolder.file(
+        "document.xml",
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>' + wordBody + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>',
+    );
+    if (mediaContext.files.length) {
+        const mediaFolder = wordFolder.folder("media");
+        const relationships = mediaContext.files.map(file =>
+            `<Relationship Id="${file.relationshipId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${file.fileName}"/>`
+        ).join("");
+        wordFolder.folder("_rels").file(
+            "document.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + relationships + '</Relationships>',
+        );
+        mediaContext.files.forEach(file => mediaFolder.file(file.fileName, file.bytes));
+    }
+    zip.folder("docProps").file(
+        "core.xml",
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>' +
+            creatorWordXmlEscape(b.title) +
+            "</dc:title></cp:coreProperties>",
+    );
+    const blob = await zip.generateAsync({
+        type: "blob",
+        mimeType:
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    await download(blob, base + ".docx");
+}
+async function exportCreatorPdf(b, base) {
+    const chapters = [...(b.chapters || [])].sort(
+        (a, z) => (a.number || 0) - (z.number || 0),
+    );
+    const chapterSections = [];
+    const mediaDataUrls = await creatorLoadMediaDataUrls(b.id);
+    for (const chapter of chapters) {
+        const content = await creatorChapterHTMLForDocument(
+            b.id,
+            chapter.content || "",
+            mediaDataUrls,
+        );
+        chapterSections.push(
+            '<section class="chapter"><h1>CHƯƠNG ' +
+                (Number(chapter.number) || "") +
+                ": " +
+                creatorWordEscape(chapter.title || "") +
+                '</h1><div class="chapter-content">' +
+                content +
+                "</div></section>",
+        );
+    }
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText =
+        "position:fixed;width:100vw;height:100vh;left:-10000px;top:0;border:0;pointer-events:none";
+    frame.onload = () => {
+        const printWindow = frame.contentWindow;
+        if (!printWindow) {
+            frame.remove();
+            return;
+        }
+        const cleanup = () => setTimeout(() => frame.remove(), 1000);
+        printWindow.addEventListener("afterprint", cleanup, { once: true });
+        printWindow.focus();
+        printWindow.print();
+        setTimeout(cleanup, 120000);
+    };
+    frame.srcdoc =
+        '<!doctype html><html><head><meta charset="utf-8"><title>' +
+        creatorWordEscape(b.title) +
+        '</title><style>@page{size:A4;margin:2.2cm 2cm}*{box-sizing:border-box}body{font-family:"Times New Roman",serif;font-size:12pt;line-height:1.55;color:#111}.creator-inline-bold{font-weight:700}.creator-inline-italic{font-style:italic}.creator-inline-underline{text-decoration-line:underline}.creator-inline-strike{text-decoration-line:line-through}.creator-inline-underline.creator-inline-strike{text-decoration-line:underline line-through}.cover{height:230mm;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;page-break-after:always}.cover h1{font-size:24pt}.description{white-space:pre-wrap;text-align:center}.chapter{page-break-before:always}.chapter h1{text-align:center;font-size:16pt;margin:0 0 24pt}.chapter-content p{white-space:pre-wrap;text-align:justify;text-indent:1cm;margin:0 0 8pt;orphans:2;widows:2}.chapter-content blockquote{margin:10pt 2em;padding-left:12pt;border-left:2px solid #888}.chapter-content img,.chapter-content video{max-width:100%;height:auto}.chapter-content audio{max-width:100%}ul,ol{padding-left:2em}a{color:#0563c1;text-decoration:underline}</style></head><body><header class="cover"><h1>' +
+        creatorWordEscape(b.title) +
+        '</h1><div class="description">' +
+        creatorWordEscape(b.description || "") +
+        "</div></header>" +
+        chapterSections.join("") +
+        "</body></html>";
+    document.body.appendChild(frame);
+}
 async function exportBook(format) {
     const b = await getBook(state.bookId);
     if (!b) return;
     const base = slug(b.title);
+    if (format === "doc" || format === "docx") {
+        await exportCreatorWord(b, base, format);
+        return;
+    }
+    if (format === "pdf") {
+        await exportCreatorPdf(b, base);
+        return;
+    }
     if (format === "txt") {
         const content = "\uFEFF" + bookText(b);
 
@@ -10588,7 +11702,7 @@ async function exportBook(format) {
         collectSystemFormulasInto(b, out.formulas);
         await download(
             new Blob([JSON.stringify(out, null, 2)], {
-                type: "application/json",
+                type: "application/json;charset=utf-8",
             }),
             base + ".json",
         );
@@ -10602,7 +11716,10 @@ async function exportBook(format) {
         alert(
             tFn(
                 "creator.exp.need_jszip_epub",
-                "EPUB export cần JSZip. Hãy mở trang khi có Internet để tải thư viện.",
+                tFn(
+                    "creator.exp.need_jszip_epub",
+                    "EPUB export cần JSZip. Hãy mở trang khi có Internet để tải thư viện.",
+                ),
             ),
         );
         return;
@@ -10616,6 +11733,11 @@ async function exportBook(format) {
     let manifest = "",
         spine = "";
     const op = zip.folder("OEBPS");
+    const chapterMedia = await listCreatorMedia(b.id);
+    chapterMedia.forEach((record) => {
+        const mediaPath = String(record.path || "").replace(/^\.\//, "");
+        if (mediaPath) op.file(mediaPath, record.blob);
+    });
     let coverProp = "";
     if (b.cover) {
         const [head, data] = b.cover.split(",");
@@ -10627,13 +11749,16 @@ async function exportBook(format) {
         coverProp = `<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>`;
         op.file(
             "cover.xhtml",
-            `<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="${file}" alt="Cover"/></body></html>`,
+            `<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="${file}" alt="${tFn("creator.exp.cover_alt", "Cover")}"/></body></html>`,
         );
     }
     for (const c of [...b.chapters].sort((a, z) => a.number - z.number)) {
         const fn = `chapter-${c.number}.xhtml`,
             id = "ch" + c.number;
-        const body = esc(c.content || "").replace(/\n/g, "<br/>");
+        const chapterContent = CreatorChapterEditor.renderMarkup(c.content || "", {
+            xhtml: true,
+            mediaSrc: (source) => creatorRelativeMediaPath(fn, source),
+        });
         const chapterHTML = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
@@ -10644,7 +11769,7 @@ async function exportBook(format) {
 <body>
     <h1>${tFn("creator.ch.chapter_num", "Chương")} ${c.number}: ${esc(c.title)}</h1>
     <div class="chapter-content">
-        ${esc(c.content || "").replace(/\n/g, "<br/>")}
+        ${chapterContent}
     </div>
 </body>
 </html>`;
@@ -10653,9 +11778,14 @@ async function exportBook(format) {
         manifest += `<item id="${id}" href="${fn}" media-type="application/xhtml+xml"/>`;
         spine += `<itemref idref="${id}"/>`;
     }
+    chapterMedia.forEach((record, index) => {
+        const mediaPath = String(record.path || "").replace(/^\.\//, "");
+        if (!mediaPath) return;
+        manifest += `<item id="creator-media-${index + 1}" href="${esc(mediaPath)}" media-type="${esc(record.mime || "application/octet-stream")}"/>`;
+    });
     op.file(
         "style.css",
-        "body{font-family:serif;line-height:1.55}h1{text-align:center;margin:2em 0}p{text-align:justify}",
+        "body{font-family:serif;line-height:1.55}strong,b{font-weight:700}em,i{font-style:italic}u{text-decoration:underline}s,strike,del{text-decoration:line-through}.creator-inline-bold{font-weight:700}.creator-inline-italic{font-style:italic}.creator-inline-underline{text-decoration-line:underline}.creator-inline-strike{text-decoration-line:line-through}.creator-inline-underline.creator-inline-strike{text-decoration-line:underline line-through}h1{text-align:center;margin:2em 0}p{white-space:pre-wrap;text-align:justify;margin:0 0 .7em}blockquote{margin:1em 2em;padding-left:1em;border-left:2px solid #888}img,video{max-width:100%;height:auto}audio{max-width:100%}ul,ol{padding-left:2em}",
     );
     manifest += `<item id="css" href="style.css" media-type="text/css"/>`;
     if (coverProp) manifest += coverProp;
@@ -10715,7 +11845,13 @@ function creatorInitSidebar() {
     });
 }
 const I18N_PATCH_ATTRS = ["placeholder", "title", "aria-label", "alt"];
-const I18N_PATCH_SKIP_VALUE_TAGS = { INPUT: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1, BUTTON: 1 };
+const I18N_PATCH_SKIP_VALUE_TAGS = {
+    INPUT: 1,
+    TEXTAREA: 1,
+    SELECT: 1,
+    OPTION: 1,
+    BUTTON: 1,
+};
 const I18N_PATCH_TEXT_KEEP = { TEXTAREA: 1, SCRIPT: 1, STYLE: 1 };
 function creatorI18nPatchAttrs(live, next) {
     for (const name of I18N_PATCH_ATTRS) {
@@ -10785,21 +11921,35 @@ async function creatorPatchOpenModalI18n() {
 function creatorI18nFocusSnapshot(root) {
     const active = document.activeElement;
     if (!active || !root.contains(active)) return null;
-    const all = [...root.querySelectorAll("input, textarea, select, button, [tabindex]")];
+    const all = [
+        ...root.querySelectorAll("input, textarea, select, button, [tabindex]"),
+    ];
     const index = all.indexOf(active);
     if (index < 0) return null;
     let anchor = active;
-    while (anchor && anchor.parentElement && anchor.parentElement !== root) anchor = anchor.parentElement;
+    while (anchor && anchor.parentElement && anchor.parentElement !== root)
+        anchor = anchor.parentElement;
     return {
         index,
-        start: typeof active.selectionStart === "number" ? active.selectionStart : null,
-        end: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
-        top: anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect().top : null,
+        start:
+            typeof active.selectionStart === "number"
+                ? active.selectionStart
+                : null,
+        end:
+            typeof active.selectionEnd === "number"
+                ? active.selectionEnd
+                : null,
+        top:
+            anchor && anchor.getBoundingClientRect
+                ? anchor.getBoundingClientRect().top
+                : null,
     };
 }
 function creatorI18nRestoreFocus(root, snap) {
     if (!snap) return;
-    const all = [...root.querySelectorAll("input, textarea, select, button, [tabindex]")];
+    const all = [
+        ...root.querySelectorAll("input, textarea, select, button, [tabindex]"),
+    ];
     const el = all[snap.index];
     if (!el || typeof el.focus !== "function") return;
     try {
@@ -10810,7 +11960,13 @@ function creatorI18nRestoreFocus(root, snap) {
         } catch (_e2) {}
     }
     try {
-        if (snap.start !== null && typeof el.setSelectionRange === "function" && typeof snap.start === "number" && typeof snap.end === "number") el.setSelectionRange(snap.start, snap.end);
+        if (
+            snap.start !== null &&
+            typeof el.setSelectionRange === "function" &&
+            typeof snap.start === "number" &&
+            typeof snap.end === "number"
+        )
+            el.setSelectionRange(snap.start, snap.end);
     } catch (e) {}
 }
 function creatorI18nCaptureSearchValues(root) {

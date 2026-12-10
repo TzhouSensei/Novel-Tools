@@ -518,6 +518,323 @@ function buildMDTText(story) {
     return output;
 }
 
+function updateMDTTextPreservingLayout(sourceText, originalStory, updatedStory) {
+    const hasCRLF = sourceText.includes("\r\n");
+    const withoutCRLF = sourceText.replace(/\r\n/g, "");
+    if (
+        withoutCRLF.includes("\r") ||
+        (hasCRLF && withoutCRLF.includes("\n"))
+    ) {
+        throw new Error("Cannot safely edit a file with mixed line endings.");
+    }
+
+    let text = sourceText.replace(/\r\n/g, "\n");
+    const patches = [];
+    const addPatch = (start, end, value) =>
+        patches.push({ start, end, value });
+
+    function patchField(
+        regex,
+        openingTag,
+        oldValue,
+        newValue,
+        label,
+        replacementValue = newValue,
+    ) {
+        if (oldValue === newValue) return;
+        const match = regex.exec(text);
+        if (!match) {
+            throw new Error(
+                `Cannot update ${label} without changing the source format.`,
+            );
+        }
+        const rawValue = match[1];
+        const start = match.index + match[0].indexOf(openingTag) + openingTag.length;
+        const leadingLength = (rawValue.match(/^\s*/) || [""])[0].length;
+        let trailingStart = rawValue.length;
+        while (
+            trailingStart > leadingLength &&
+            /\s/.test(rawValue[trailingStart - 1])
+        ) {
+            trailingStart--;
+        }
+        const leading = rawValue.slice(0, leadingLength);
+        const trailing = rawValue.slice(trailingStart);
+        addPatch(
+            start,
+            start + rawValue.length,
+            leading + replacementValue + trailing,
+        );
+    }
+
+    if (
+        /[\r\n]/.test(updatedStory.title) ||
+        updatedStory.title.includes("</>")
+    ) {
+        throw new Error("The story title contains unsupported characters.");
+    }
+    if (updatedStory.description.includes("</info>")) {
+        throw new Error("The description contains an unsupported closing tag.");
+    }
+    if ((updatedStory.characters || []).some((character) => character.includes("]"))) {
+        throw new Error("A character name contains an unsupported bracket.");
+    }
+
+    patchField(
+        /<>([\s\S]*?)<\/>/,
+        "<>",
+        originalStory.title,
+        updatedStory.title,
+        "title",
+    );
+    patchField(
+        /<info>([\s\S]*?)<\/info>/,
+        "<info>",
+        originalStory.description,
+        updatedStory.description,
+        "description",
+    );
+    patchField(
+        /\[([\s\S]*?)\]/,
+        "[",
+        JSON.stringify(originalStory.characters || []),
+        JSON.stringify(updatedStory.characters || []),
+        "characters",
+        (updatedStory.characters || []).join("\n"),
+    );
+
+    const oldChapters = originalStory.chapters || [];
+    const newChapters = updatedStory.chapters || [];
+    const chapterOpeners = "{⟨⟦⟪⟬⌈⌊⌜⌞";
+    const chapterClosers = "}⟩⟧⟫⟭⌋⌉⌟⌝";
+    const listRegex = /<list>([\s\S]*?)<\/list>/g;
+
+    if (text.includes("<list>")) {
+        const sourceChapters = [];
+        let lastListClose = -1;
+        let listMatch;
+        const chapterRegex = new RegExp(
+            `([^\\n${chapterOpeners}]+)([${chapterOpeners}])([\\s\\S]*?)([${chapterClosers}])`,
+            "g",
+        );
+
+        while ((listMatch = listRegex.exec(text)) !== null) {
+            const listContent = listMatch[1];
+            const contentStart = listMatch.index + listMatch[0].indexOf(listContent);
+            lastListClose =
+                listMatch.index + listMatch[0].lastIndexOf("</list>");
+            chapterRegex.lastIndex = 0;
+            let chapterMatch;
+            while ((chapterMatch = chapterRegex.exec(listContent)) !== null) {
+                sourceChapters.push({
+                    title: chapterMatch[1],
+                    opener: chapterMatch[2],
+                    body: chapterMatch[3],
+                    closer: chapterMatch[4],
+                    start: contentStart + chapterMatch.index,
+                });
+            }
+        }
+
+        if (sourceChapters.length !== oldChapters.length) {
+            throw new Error("The linked chapters could not be matched safely.");
+        }
+        if (
+            newChapters.length < oldChapters.length ||
+            newChapters.length > oldChapters.length + 1
+        ) {
+            throw new Error("The chapter changes cannot preserve this file's format.");
+        }
+
+        sourceChapters.forEach((sourceChapter, index) => {
+            const oldChapter = oldChapters[index];
+            const newChapter = newChapters[index];
+            const parsedTitle = sourceChapter.title.trim();
+            let parsedBody = sourceChapter.body.trim();
+            if (parsedBody.startsWith("•")) {
+                parsedBody = parsedBody.replace(/^•\s*/, "");
+            }
+            if (parsedBody.endsWith("•")) {
+                parsedBody = parsedBody.replace(/\s*•$/, "");
+            }
+            if (
+                parsedTitle !== oldChapter.title ||
+                parsedBody.trim() !== oldChapter.body
+            ) {
+                throw new Error("A linked chapter could not be matched safely.");
+            }
+
+            const titleStart = sourceChapter.start;
+            const titleLeading = sourceChapter.title.match(/^\s*/)[0];
+            const titleTrailing = sourceChapter.title.match(/\s*$/)[0];
+            const titleValueStart = titleStart + titleLeading.length;
+            if (newChapter.title !== oldChapter.title) {
+                if (
+                    /[\r\n]/.test(newChapter.title) ||
+                    Array.from(newChapter.title).some((character) =>
+                        chapterOpeners.includes(character),
+                    )
+                ) {
+                    throw new Error("A chapter title contains an unsupported delimiter.");
+                }
+                addPatch(
+                    titleValueStart,
+                    titleStart +
+                        sourceChapter.title.length -
+                        titleTrailing.length,
+                    newChapter.title,
+                );
+            }
+
+            if (newChapter.body !== oldChapter.body) {
+                const rawBody = sourceChapter.body;
+                let bodyStart = 0;
+                let bodyEnd = rawBody.length;
+                while (bodyStart < bodyEnd && /\s/.test(rawBody[bodyStart])) {
+                    bodyStart++;
+                }
+                while (bodyEnd > bodyStart && /\s/.test(rawBody[bodyEnd - 1])) {
+                    bodyEnd--;
+                }
+                if (rawBody.slice(bodyStart, bodyEnd).startsWith("•")) {
+                    bodyStart++;
+                    while (bodyStart < bodyEnd && /\s/.test(rawBody[bodyStart])) {
+                        bodyStart++;
+                    }
+                }
+                if (rawBody.slice(bodyStart, bodyEnd).endsWith("•")) {
+                    bodyEnd--;
+                    while (bodyEnd > bodyStart && /\s/.test(rawBody[bodyEnd - 1])) {
+                        bodyEnd--;
+                    }
+                }
+                if (
+                    Array.from(newChapter.body).some((character) =>
+                        chapterClosers.includes(character),
+                    )
+                ) {
+                    throw new Error("Chapter text contains its closing delimiter.");
+                }
+                addPatch(
+                    sourceChapter.start +
+                        sourceChapter.title.length +
+                        1 +
+                        bodyStart,
+                    sourceChapter.start +
+                        sourceChapter.title.length +
+                        1 +
+                        bodyEnd,
+                    newChapter.body,
+                );
+            }
+        });
+
+        if (newChapters.length === oldChapters.length + 1) {
+            const lastChapter = sourceChapters[sourceChapters.length - 1];
+            const opener = lastChapter ? lastChapter.opener : "{";
+            const closer = lastChapter ? lastChapter.closer : "}";
+            const chapter = newChapters[newChapters.length - 1];
+            if (
+                /[\r\n]/.test(chapter.title) ||
+                Array.from(chapter.title).some((character) =>
+                    chapterOpeners.includes(character),
+                ) ||
+                Array.from(chapter.body).some((character) =>
+                    chapterClosers.includes(character),
+                )
+            ) {
+                throw new Error("The new chapter contains an unsupported delimiter.");
+            }
+            addPatch(
+                lastListClose,
+                lastListClose,
+                `\n${chapter.title}${opener}\n${chapter.body}\n${closer}\n`,
+            );
+        }
+    } else {
+        if (newChapters.length !== oldChapters.length) {
+            throw new Error("Cannot add chapters without changing this TXT format.");
+        }
+
+        const lines = text.split("\n");
+        const lineStarts = [];
+        let offset = 0;
+        lines.forEach((line) => {
+            lineStarts.push(offset);
+            offset += line.length + 1;
+        });
+        let searchFrom = 0;
+        oldChapters.forEach((oldChapter, index) => {
+            const newChapter = newChapters[index];
+            const bodyIndex = oldChapter.body
+                ? text.indexOf(oldChapter.body, searchFrom)
+                : -1;
+            const titleSearchLimit =
+                bodyIndex >= 0 ? bodyIndex : text.length;
+            let lineIndex = -1;
+            for (let i = 0; i < lines.length; i++) {
+                if (
+                    lineStarts[i] >= searchFrom &&
+                    lineStarts[i] < titleSearchLimit &&
+                    lines[i].trim() === oldChapter.title
+                ) {
+                    lineIndex = i;
+                }
+            }
+            const line = lineIndex >= 0 ? lines[lineIndex] : "";
+            const lineStart = lineIndex >= 0 ? lineStarts[lineIndex] : -1;
+            const titleStart =
+                lineIndex >= 0
+                    ? lineStart + line.indexOf(oldChapter.title)
+                    : -1;
+            if (newChapter.title !== oldChapter.title) {
+                if (lineIndex < 0 || titleStart < lineStart) {
+                    throw new Error("A TXT chapter title could not be matched safely.");
+                }
+                addPatch(
+                    titleStart,
+                    titleStart + oldChapter.title.length,
+                    newChapter.title,
+                );
+            }
+
+            if (newChapter.body !== oldChapter.body && oldChapter.body) {
+                if (bodyIndex < 0 || (lineIndex >= 0 && bodyIndex < lineStart + line.length)) {
+                    throw new Error("A TXT chapter body could not be matched safely.");
+                }
+                addPatch(
+                    bodyIndex,
+                    bodyIndex + oldChapter.body.length,
+                    newChapter.body,
+                );
+            } else if (newChapter.body !== oldChapter.body) {
+                throw new Error("An empty TXT chapter cannot be edited safely.");
+            } else if (
+                bodyIndex >= 0 &&
+                lineIndex >= 0 &&
+                bodyIndex < lineStart + line.length
+            ) {
+                throw new Error("A TXT chapter body could not be matched safely.");
+            }
+
+            if (bodyIndex >= 0) {
+                searchFrom = bodyIndex + oldChapter.body.length;
+            } else if (lineIndex >= 0) {
+                searchFrom = lineStart + line.length + 1;
+            }
+        });
+    }
+
+    patches.sort((a, b) => b.start - a.start);
+    for (const patch of patches) {
+        text =
+            text.slice(0, patch.start) +
+            patch.value +
+            text.slice(patch.end);
+    }
+    return hasCRLF ? text.replace(/\n/g, "\r\n") : text;
+}
+
 function cleanBlankLines(str) {
     return String(str || "")
         .split(/\r?\n/)

@@ -1,0 +1,15 @@
+{
+  "name": "Legacy plugin",
+  "id_plugin": "legacy_plugin",
+  "desc": "",
+  "version": "1.0.0",
+  "entryTarget": "plugins/custom/sample/legacy_plugin/entry.js",
+  "installedFiles": [],
+  "dependencies": {},
+  "optionalDependencies": {},
+  "permissions": [],
+  "grantedPermissions": [],
+  "enabled": false,
+  "state": "LOADING",
+  "activationApproved": true
+}

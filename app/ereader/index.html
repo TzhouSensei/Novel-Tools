@@ -44,7 +44,6 @@
             }
             .upload-btn-wrapper {
                 position: relative;
-                overflow: hidden;
                 display: inline-block;
             }
             .btn-upload {
@@ -57,11 +56,44 @@
                 cursor: pointer;
             }
             .upload-btn-wrapper input[type="file"] {
-                font-size: 100px;
-                position: absolute;
-                left: 0;
-                top: 0;
-                opacity: 0;
+                display: none;
+            }
+            .library-import-overlay {
+                display: none;
+                position: fixed;
+                inset: 0;
+                z-index: 10000;
+                align-items: center;
+                justify-content: center;
+                padding: 20px;
+                background: rgba(15, 20, 28, 0.58);
+            }
+            .library-import-overlay.show {
+                display: flex;
+            }
+            .library-import-dialog {
+                width: min(440px, 100%);
+                padding: 24px;
+                border: 1px solid var(--border);
+                border-radius: 14px;
+                background: var(--card-bg);
+                color: var(--text);
+                box-shadow: 0 18px 60px rgba(0, 0, 0, 0.22);
+            }
+            .library-import-actions {
+                display: grid;
+                gap: 10px;
+                margin-top: 20px;
+            }
+            .library-import-actions button,
+            .library-import-cancel {
+                padding: 12px 14px;
+                border: 1px solid var(--border);
+                border-radius: 9px;
+                background: var(--card-bg);
+                color: var(--text);
+                font: inherit;
+                text-align: left;
                 cursor: pointer;
             }
             .grid-library {
@@ -169,7 +201,7 @@
             <header>
                 <h1 data-i18n="library.heading">Kệ Sách Của Tôi</h1>
                 <div class="upload-btn-wrapper">
-                    <button class="btn-upload" data-i18n="library.btn_add">
+                    <button class="btn-upload" id="library-add-button" data-i18n="library.btn_add">
                         + Thêm sách EPUB mới
                     </button>
                     <input
@@ -222,21 +254,36 @@
                 <div class="grid-library" id="library-grid"></div>
             </div>
         </div>
-        <script src="../../libs/theme/theme.js"></script>
+        <div
+            id="library-import-overlay"
+            class="library-import-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="library-import-title"
+        >
+            <div class="library-import-dialog">
+                <h2 id="library-import-title">Sách EPUB từ máy</h2>
+                <div class="library-import-actions">
+                    <button
+                        type="button"
+                        data-library-mode="open"
+                        data-i18n="library.btn_add"
+                    >
+                        + Thêm sách EPUB mới
+                    </button>
+                    <button type="button" data-library-mode="import">
+                        Import — sao chép sách vào ứng dụng
+                    </button>
+                    <button type="button" class="library-import-cancel">
+                        Hủy
+                    </button>
+                </div>
+            </div>
+        </div>
         <script src="../../libs/capacitor/native-bridge.js"></script>
+        <script src="../../libs/local-files.js"></script>
+        <script src="../../libs/theme/theme.js"></script>
         <script src="../../libs/i18n/i18n.js"></script>
         <script src="library.js"></script>
-        <script>
-            let uiVisible = false;
-            document.addEventListener("click", function (e) {
-                if (window.innerWidth > 600) return;
-                uiVisible = !uiVisible;
-                if (uiVisible) {
-                    document.body.classList.add("ui-visible");
-                } else {
-                    document.body.classList.remove("ui-visible");
-                }
-            });
-        </script>
     </body>
 </html>

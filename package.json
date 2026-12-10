@@ -6,7 +6,9 @@
         "start": "electron .",
         "dist": "electron-builder",
         "clean": "rimraf dist",
-        "predist": "npm run clean"
+        "predist": "npm run clean",
+        "test": "node --test tests/plugin-store.test.cjs tests/override.test.mjs tests/i18n-plugins.test.cjs",
+        "capacitor:copy-plugins": "node scripts/copy-plugin-assets.js"
     },
     "devDependencies": {
         "builder-util": "^26.15.3",
@@ -17,13 +19,27 @@
     "build": {
         "appId": "com.tzhousensei.noveltool",
         "productName": "NovelTool",
+        "afterPack": "libs/plugins/after-pack.js",
         "files": [
             "**/*",
+            "!plugins/**",
             "!*.md",
             "!*.txt",
             "!*.py",
             "!LICENSE",
-            "!.gitignore"
+            "!.gitignore",
+            "!*.cjs"
+        ],
+        "extraResources": [
+            {
+                "from": "plugins",
+                "to": "plugins",
+                "filter": [
+                    "**/*",
+                    "!lock.json",
+                    "!**/lock.json"
+                ]
+            }
         ],
         "directories": {
             "output": "dist"
@@ -62,5 +78,8 @@
     ],
     "artifactName": "NovelTools-${version}-${os}-universal.${ext}",
     "author": "Tzhou Sensei",
-    "license": "ISC"
+    "license": "ISC",
+    "dependencies": {
+        "semver": "^7.8.5"
+    }
 }

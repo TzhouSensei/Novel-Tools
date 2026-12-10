@@ -77,7 +77,7 @@
                 <div class="empty-state">
                     <div class="big-icon">📖</div>
                     <p>${tFn("mdt.library.empty", "Thư viện trống. Hãy import file TXT hoặc tạo truyện mới!")}</p>
-                    <button class="btn btn-primary" onclick="document.getElementById('library-file-input').click()">
+                    <button class="btn btn-primary" onclick="document.getElementById('library-add-button').click()">
                         ${tFn("mdt.library.import", "➕ Import truyện")}
                     </button>
                 </div>
@@ -96,6 +96,10 @@
 
             const readLabel = tFn("mdt.library.read", "Đọc");
             const editLabel = tFn("mdt.library.edit", "Sửa");
+            const isLinked = !!(book.sourcePath || book.fileHandle);
+            const linkedLabel = isLinked
+                ? `<div class="story-meta">${escapeHtml(book.sourceFileName || "")} · Đã liên kết file gốc</div>`
+                : "";
 
             card.innerHTML = `
                 ${coverHtml}
@@ -105,6 +109,7 @@
                         ${tFn("mdt.library.chapters", "Chương")}: ${book.chapterCount || 0}
                         ${book.lastReadChapterIndex ? ` · ${tFn("mdt.library.last_read", "Đọc tới")} #${book.lastReadChapterIndex + 1}` : ""}
                     </div>
+                    ${linkedLabel}
                 </div>
                 <div class="story-actions">
                     <button class="btn-read">📖 ${readLabel}</button>
@@ -115,12 +120,12 @@
 
             card.querySelector(".btn-read").addEventListener("click", (e) => {
                 e.stopPropagation();
-                openReader(book.id);
+                openReader(book);
             });
 
             card.querySelector(".btn-edit").addEventListener("click", (e) => {
                 e.stopPropagation();
-                openEditor(book.id);
+                openEditor(book);
             });
 
             card.querySelector(".btn-delete-story").addEventListener(
@@ -143,14 +148,32 @@
         });
     }
 
-    function openReader(bookId) {
-        localStorage.setItem("mdt_active_book_id", bookId);
-        window.location.href = "reader.html";
+    async function openReader(book) {
+        try {
+            await localFileAccess.requestReadPermission(book);
+            localStorage.setItem("mdt_active_book_id", book.id);
+            window.location.href = "reader.html";
+        } catch (error) {
+            console.error("Could not open the linked MDT file:", error);
+            toast(
+                tFn("mdt.library.import_error", "Không thể mở file đã liên kết: ") +
+                    error.message,
+            );
+        }
     }
 
-    function openEditor(bookId) {
-        localStorage.setItem("mdt_active_book_id", bookId);
-        window.location.href = "editor.html";
+    async function openEditor(book) {
+        try {
+            await localFileAccess.requestReadPermission(book);
+            localStorage.setItem("mdt_active_book_id", book.id);
+            window.location.href = "editor.html";
+        } catch (error) {
+            console.error("Could not edit the linked MDT file:", error);
+            toast(
+                tFn("mdt.library.import_error", "Không thể mở file đã liên kết: ") +
+                    error.message,
+            );
+        }
     }
 
     function escapeHtml(str) {
@@ -164,7 +187,7 @@
 
     async function handleImportFiles(files) {
         const fileArray = Array.from(files).filter((f) =>
-            f.name.endsWith(".txt"),
+            /\.txt$/i.test(f.name),
         );
         if (fileArray.length === 0) return;
 
@@ -189,6 +212,35 @@
 
         document.getElementById("library-file-input").value = "";
         renderStories();
+    }
+
+    async function handleLoadLinkedFile() {
+        document.getElementById("library-import-overlay").classList.remove("show");
+        try {
+            const reference = await localFileAccess.pick({
+                extension: "txt",
+                mimeType: "text/plain",
+                description: "Text files",
+            });
+            if (!reference) return;
+            await localFileAccess.requestReadPermission(reference);
+            const text = await reference.file.text();
+            const parsed = parseMDTText(
+                text,
+                reference.file.name.replace(/\.txt$/i, ""),
+            );
+            await mdtCreateBook(parsed, reference.file.name, reference);
+            toast(`Đã liên kết: ${parsed.title}`);
+            renderStories();
+        } catch (error) {
+            if (error.name !== "AbortError") {
+                console.error("Could not link the MDT file:", error);
+                toast(
+                    tFn("mdt.library.import_error", "Lỗi khi nhập: ") +
+                        error.message,
+                );
+            }
+        }
     }
 
     function showCreateModal() {
@@ -241,10 +293,30 @@
 
     document.addEventListener("DOMContentLoaded", () => {
         const libraryFileInput = document.getElementById("library-file-input");
+        document
+            .getElementById("library-add-button")
+            .addEventListener("click", () => {
+                document.getElementById("library-import-overlay").classList.add("show");
+            });
+        document
+            .querySelector("#library-import-overlay [data-library-mode='import']")
+            .addEventListener("click", () => {
+                document.getElementById("library-import-overlay").classList.remove("show");
+                libraryFileInput.click();
+            });
+        document
+            .querySelector("#library-import-overlay [data-library-mode='link']")
+            .addEventListener("click", handleLoadLinkedFile);
+        document
+            .querySelector("#library-import-overlay .library-import-cancel")
+            .addEventListener("click", () => {
+                document.getElementById("library-import-overlay").classList.remove("show");
+            });
         libraryFileInput.addEventListener("click", async (e) => {
+                if (!nativeBridge.canPick()) return;
+                e.preventDefault();
             const files = await capacitorLibraryPicker();
             if (!files) return;
-            e.preventDefault();
             const transfer = new DataTransfer();
             files.forEach((file) => transfer.items.add(file));
             libraryFileInput.files = transfer.files;

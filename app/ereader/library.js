@@ -2,9 +2,11 @@ const DB_NAME = "EpubReaderLocalDB";
 const DB_VERSION = 2;
 const STORE_NAME = "bookshelf";
 const ASSET_STORE_NAME = "assets";
+const SHORTCUTS_KEY = "ereader_book_shortcuts";
 let searchQuery = "";
 let sortMode = "name";
 let activeContextBookId = null;
+let activeContextBook = null;
 let longTouchTimer = null;
 
 function applyTranslations() {
@@ -33,10 +35,34 @@ function openDB() {
         };
     });
 }
+function getShortcuts() {
+    return JSON.parse(localStorage.getItem(SHORTCUTS_KEY) || "[]");
+}
+function saveShortcuts(shortcuts) {
+    localStorage.setItem(SHORTCUTS_KEY, JSON.stringify(shortcuts));
+}
+function getShortcut(bookId) {
+    return getShortcuts().find((book) => book.id === bookId);
+}
+function saveShortcutToStorage(book) {
+    const shortcuts = getShortcuts();
+    const existingIndex = shortcuts.findIndex((item) => item.id === book.id);
+    if (existingIndex === -1) shortcuts.push(book);
+    else shortcuts[existingIndex] = book;
+    saveShortcuts(shortcuts);
+}
+async function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
+}
 async function renderRecentBooks() {
     const grid = document.getElementById("recent-grid");
 
-    let books = await getAllBooksFromStorage();
+    let books = [...(await getAllBooksFromStorage()), ...getShortcuts()];
 
     books = books
         .filter((b) => b.lastReadAt)
@@ -56,11 +82,13 @@ async function renderRecentBooks() {
         let coverSrc = `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='140' viewBox='0 0 100 140'><rect width='100' height='140' fill='%23ccc'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='12' fill='%23666'>${t("library.no_cover")}</text></svg>`;
         if (book.coverBlob) {
             coverSrc = URL.createObjectURL(book.coverBlob);
+        } else if (book.coverDataUrl) {
+            coverSrc = book.coverDataUrl;
         }
         card.innerHTML = `                        <button class="btn-delete" onclick="event.stopPropagation(); removeRecentBook('${book.id}')">✕</button>                        <img class="book-cover" src="${coverSrc}" alt="Cover">                        <div class="book-title">${book.title}</div>                        <div class="book-author">${book.author}</div>                    `;
-        card.onclick = () => openBookInReader(book.id);
+        card.onclick = () => openBookInReader(book.id, book);
 
-        attachContextMenuEvents(card, book.id);
+        attachContextMenuEvents(card, book);
 
         grid.appendChild(card);
     });
@@ -76,6 +104,13 @@ async function saveBookToStorage(bookData) {
     });
 }
 async function updateLastRead(bookId) {
+    const shortcut = getShortcut(bookId);
+    if (shortcut) {
+        shortcut.lastReadAt = Date.now();
+        saveShortcutToStorage(shortcut);
+        return;
+    }
+
     const db = await openDB();
 
     return new Promise((resolve, reject) => {
@@ -114,6 +149,13 @@ async function updateLastRead(bookId) {
     });
 }
 async function removeFromRecent(bookId) {
+    const shortcut = getShortcut(bookId);
+    if (shortcut) {
+        delete shortcut.lastReadAt;
+        saveShortcutToStorage(shortcut);
+        return;
+    }
+
     const db = await openDB();
 
     return new Promise((resolve, reject) => {
@@ -193,6 +235,13 @@ async function getAllBooksFromStorage() {
     });
 }
 async function deleteBookFromStorage(id) {
+    const shortcuts = getShortcuts();
+    const remainingShortcuts = shortcuts.filter((book) => book.id !== id);
+    if (remainingShortcuts.length !== shortcuts.length) {
+        saveShortcuts(remainingShortcuts);
+        return;
+    }
+
     const db = await openDB();
     return new Promise((resolve, reject) => {
         const transaction = db.transaction(STORE_NAME, "readwrite");
@@ -205,14 +254,58 @@ async function deleteBookFromStorage(id) {
 document
     .getElementById("library-file-input")
     .addEventListener("change", handleImportEpub);
+document
+    .getElementById("library-add-button")
+    .addEventListener("click", () => {
+        document.getElementById("library-import-overlay").classList.add("show");
+    });
+document
+    .querySelector("#library-import-overlay [data-library-mode='import']")
+    .addEventListener("click", () => {
+        document.getElementById("library-import-overlay").classList.remove("show");
+        document.getElementById("library-file-input").click();
+    });
+document
+    .querySelector("#library-import-overlay [data-library-mode='open']")
+    .addEventListener("click", openEpubFromComputer);
+document
+    .querySelector("#library-import-overlay .library-import-cancel")
+    .addEventListener("click", () => {
+        document.getElementById("library-import-overlay").classList.remove("show");
+    });
+
+async function openEpubFromComputer() {
+    document.getElementById("library-import-overlay").classList.remove("show");
+    try {
+        const reference = await localFileAccess.pick({
+            extension: "epub",
+            mimeType: "application/epub+zip",
+            description: "EPUB books",
+        });
+        if (reference) {
+            await importEpubFiles([reference.file], reference);
+        }
+    } catch (error) {
+        if (error.name !== "AbortError") {
+            console.error("Could not open the EPUB file:", error);
+            alert(`Không thể mở file EPUB: ${error.message}`);
+        }
+    }
+}
+
 async function handleImportEpub(e) {
-    const files = e.target.files;
+    const books = await importEpubFiles(e.target.files);
+    e.target.value = "";
+    books.forEach((book) => saveShortcutToStorage(book));
+}
+
+async function importEpubFiles(files, linkedReference = null) {
     if (!files || files.length === 0) return;
 
     const fileArray = Array.from(files);
 
     const importPromises = fileArray.map(async (file) => {
-        if (!file.name.endsWith(".epub")) return;
+        if (!/\.epub$/i.test(file.name)) return;
 
         try {
             const arrayBuffer = await file.arrayBuffer();
@@ -276,30 +369,70 @@ async function handleImportEpub(e) {
                 if (coverFile) coverBlob = await coverFile.async("blob");
             }
 
-            await saveAssetsToStorage(zip, opfPath);
+            if (!linkedReference) await saveAssetsToStorage(zip, opfPath);
+
+            const existingShortcut = linkedReference
+                ? [
+                      ...getShortcuts(),
+                      ...(linkedReference.fileHandle
+                          ? await getAllBooksFromStorage()
+                          : []),
+                  ].find((book) =>
+                      linkedReference.path
+                          ? book.sourcePath === linkedReference.path
+                          : linkedReference.fileHandle &&
+                            book.fileHandle?.name === linkedReference.fileHandle.name,
+                  )
+                : null;
 
             const bookRecord = {
-                id: bookId,
+                id: existingShortcut?.id || bookId,
                 title: title,
                 author: author,
-                fileBlob: file,
+                fileBlob: linkedReference ? null : file,
+                fileHandle: linkedReference?.fileHandle || existingShortcut?.fileHandle,
                 coverBlob: coverBlob,
+                coverDataUrl: linkedReference && coverBlob
+                    ? await blobToDataUrl(coverBlob)
+                    : "",
+                sourcePath: linkedReference?.path || existingShortcut?.sourcePath || "",
+                sourceFileName: file.name,
+                mimeType: file.type || "application/epub+zip",
+                isShortcut: !!linkedReference,
                 addedAt: Date.now(),
                 size: file.size || 0,
                 genre: extractGenre(opfDoc),
             };
 
-            await saveBookToStorage(bookRecord);
+            if (linkedReference) {
+                if (existingShortcut?.lastReadAt) {
+                    bookRecord.lastReadAt = existingShortcut.lastReadAt;
+                }
+                if (bookRecord.fileHandle) {
+                    await saveBookToStorage(bookRecord);
+                    if (existingShortcut) {
+                        saveShortcuts(
+                            getShortcuts().filter((book) => book.id !== existingShortcut.id),
+                        );
+                    }
+                } else {
+                    saveShortcutToStorage(bookRecord);
+                }
+            } else {
+                await saveBookToStorage(bookRecord);
+            }
         } catch (err) {
             console.error(`Lỗi khi import file ${file.name}: `, err);
+            if (linkedReference) {
+                alert(`Không thể đọc EPUB đã chọn: ${err.message}`);
+            }
         }
     });
 
     await Promise.all(importPromises);
 
-    renderLibraryGrid();
-
-    e.target.value = "";
+    await renderRecentBooks();
+    await renderLibraryGrid();
 }
 function extractGenre(opfDoc) {
     const meta = opfDoc.querySelector("subject, dc\\:subject");
@@ -329,7 +462,7 @@ async function renderLibraryGrid() {
     const token = ++renderToken;
     const grid = document.getElementById("library-grid");
     grid.innerHTML = "";
-    let books = await getAllBooksFromStorage();
+    let books = [...(await getAllBooksFromStorage()), ...getShortcuts()];
     if (searchQuery) {
         books = books.filter((b) => {
             return (
@@ -377,11 +510,13 @@ async function renderLibraryGrid() {
         let coverSrc = `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='140' viewBox='0 0 100 140'><rect width='100' height='140' fill='%23ccc'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='12' fill='%23666'>${t("library.no_cover")}</text></svg>`;
         if (book.coverBlob) {
             coverSrc = URL.createObjectURL(book.coverBlob);
+        } else if (book.coverDataUrl) {
+            coverSrc = book.coverDataUrl;
         }
         card.innerHTML = `                        <button class="btn-delete" onclick="event.stopPropagation(); askDeleteBook('${book.id}')">✕</button>                        <img class="book-cover" src="${coverSrc}" alt="Cover">                        <div class="book-title">${book.title}</div>                        <div class="book-author">${book.author}</div>                    `;
-        card.onclick = () => openBookInReader(book.id);
+        card.onclick = () => openBookInReader(book.id, book);
 
-        attachContextMenuEvents(card, book.id);
+        attachContextMenuEvents(card, book);
 
         grid.appendChild(card);
     });
@@ -394,7 +529,16 @@ async function askDeleteBook(id) {
     renderRecentBooks();
     renderLibraryGrid();
 }
-async function openBookInReader(bookId) {
+async function openBookInReader(bookId, book) {
+    if (book?.fileHandle) {
+        try {
+            await localFileAccess.requestReadPermission(book);
+        } catch (error) {
+            alert(`Không thể mở sách đã liên kết: ${error.message}`);
+            return;
+        }
+    }
+
     try {
         await updateLastRead(bookId);
     } catch (err) {
@@ -465,33 +609,12 @@ function initCustomContextMenu() {
 
         if (!activeContextBookId) return;
 
-        const modal = document.createElement("div");
-        modal.id = "epub-editor-modal";
-        Object.assign(modal.style, {
-            position: "fixed",
-            top: "0",
-            left: "0",
-            width: "100vw",
-            height: "100vh",
-            backgroundColor: "rgba(0,0,0,0.5)",
-            zIndex: "100000",
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "center",
-        });
-
-        const iframe = document.createElement("iframe");
-        iframe.src = `../infoeditor/index.html?mode=iframe&bookId=${activeContextBookId}`;
-        Object.assign(iframe.style, {
-            width: "90vw",
-            height: "90vh",
-            border: "none",
-            borderRadius: "8px",
-            backgroundColor: "#ffffff",
-        });
-
-        modal.appendChild(iframe);
-        document.body.appendChild(modal);
+        localFileAccess
+            .requestReadPermission(activeContextBook)
+            .then(() => openMetadataEditor(activeContextBookId))
+            .catch((error) => {
+                alert(`Không thể mở sách đã liên kết: ${error.message}`);
+            });
     });
 
     window.addEventListener("message", (e) => {
@@ -509,11 +632,42 @@ function initCustomContextMenu() {
     });
 }
 
-function showContextMenu(x, y, bookId) {
+function openMetadataEditor(bookId) {
+    const modal = document.createElement("div");
+    modal.id = "epub-editor-modal";
+    Object.assign(modal.style, {
+        position: "fixed",
+        top: "0",
+        left: "0",
+        width: "100vw",
+        height: "100vh",
+        backgroundColor: "rgba(0,0,0,0.5)",
+        zIndex: "100000",
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+    });
+
+    const iframe = document.createElement("iframe");
+    iframe.src = `../infoeditor/index.html?mode=iframe&bookId=${bookId}`;
+    Object.assign(iframe.style, {
+        width: "90vw",
+        height: "90vh",
+        border: "none",
+        borderRadius: "8px",
+        backgroundColor: "#ffffff",
+    });
+
+    modal.appendChild(iframe);
+    document.body.appendChild(modal);
+}
+
+function showContextMenu(x, y, book) {
     const menu = document.getElementById("custom-context-menu");
     if (!menu) return;
 
-    activeContextBookId = bookId;
+    activeContextBook = book;
+    activeContextBookId = book.id;
 
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
@@ -528,18 +682,18 @@ function showContextMenu(x, y, bookId) {
     }
 }
 
-function attachContextMenuEvents(cardElement, bookId) {
+function attachContextMenuEvents(cardElement, book) {
     cardElement.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        showContextMenu(e.clientX, e.clientY, bookId);
+        showContextMenu(e.clientX, e.clientY, book);
     });
 
     cardElement.addEventListener("pointerdown", (e) => {
         if (e.pointerType !== "touch") return;
 
         longTouchTimer = setTimeout(() => {
-            showContextMenu(e.clientX, e.clientY, bookId);
+            showContextMenu(e.clientX, e.clientY, book);
             if (navigator.vibrate) navigator.vibrate(40);
         }, 700);
     });

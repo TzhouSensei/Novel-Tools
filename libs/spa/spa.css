@@ -462,6 +462,128 @@ body.back-hidden #backBtn {
     grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
     gap: 16px;
 }
+.plugin-mode-toggle {
+    position: fixed;
+    left: 50%;
+    bottom: max(14px, var(--safe-bottom, 0px));
+    transform: translateX(-50%);
+    z-index: 25;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 10px 18px;
+    background: var(--primary);
+    color: #fff;
+    font-weight: 700;
+    box-shadow: var(--shadow-pop);
+}
+#pluginModeToggle[hidden] {
+    display: none;
+}
+.plugin-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+    gap: 16px;
+    margin: 20px 0;
+}
+.plugin-card {
+    align-items: flex-start;
+    flex-direction: column;
+    min-width: 0;
+}
+.plugin-card .hc-body {
+    width: 100%;
+    overflow-wrap: anywhere;
+}
+.plugin-meta,
+.plugin-error,
+.plugin-permissions {
+    margin: 8px 0 0;
+    color: var(--text-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+.plugin-error {
+    color: var(--danger, #dc2626);
+}
+.plugin-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+}
+.plugin-actions button,
+.plugin-folder,
+.add-plugin {
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 12px;
+    background: var(--card-bg);
+    color: var(--text);
+}
+.plugin-actions button:hover,
+.plugin-folder:hover,
+.add-plugin:hover {
+    border-color: var(--primary);
+}
+.add-plugin {
+    display: block;
+    margin: 0 auto;
+}
+.plugin-folder {
+    display: block;
+    margin: 0 auto 10px;
+}
+.plugin-folder[hidden] {
+    display: none;
+}
+.plugin-safety-dialog {
+    width: min(520px, calc(100vw - 32px));
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px;
+    background: var(--card-bg);
+    color: var(--text);
+    box-shadow: var(--shadow-pop);
+}
+.plugin-safety-dialog::backdrop {
+    background: rgba(15, 23, 42, 0.62);
+}
+.plugin-safety-dialog h2 {
+    margin: 0 0 12px;
+}
+.plugin-safety-dialog p {
+    line-height: 1.55;
+    color: var(--text-muted);
+}
+.plugin-safety-ack {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 20px 0;
+}
+.plugin-safety-ack input {
+    margin-top: 4px;
+}
+.plugin-safety-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+.plugin-safety-actions button {
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 13px;
+    background: var(--card-bg);
+    color: var(--text);
+}
+.plugin-safety-actions button:last-child {
+    background: var(--primary);
+    color: #fff;
+}
+.plugin-safety-actions button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
 .home-card {
     display: flex;
     gap: 14px;

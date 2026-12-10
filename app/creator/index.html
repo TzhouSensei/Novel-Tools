@@ -1444,7 +1444,294 @@
             }
             .content-editor {
                 min-height: 430px;
-                font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+            }
+            .creator-chapter-toolbar {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 5px;
+                padding: 8px;
+                border: 1px solid var(--border);
+                border-radius: 9px 9px 0 0;
+                background: var(--hover-bg);
+                position: sticky;
+                top: 0;
+                z-index: 3;
+            }
+            .creator-chapter-toolbar button,
+            .creator-chapter-toolbar select {
+                min-height: 32px;
+                border: 1px solid var(--border);
+                border-radius: 6px;
+                padding: 4px 8px;
+                color: var(--text);
+                background: var(--card-bg);
+                font-size: 13px;
+            }
+            .creator-chapter-toolbar button:hover,
+            .creator-chapter-toolbar select:hover {
+                border-color: var(--primary);
+                color: var(--primary);
+            }
+            .creator-chapter-toolbar button[aria-pressed="true"] {
+                background: var(--primary);
+                color: #fff;
+            }
+            .creator-split-dropdown {
+                position: relative;
+                display: inline-flex;
+                align-items: stretch;
+                flex: 0 0 auto;
+            }
+            .creator-split-dropdown > button {
+                border-radius: 0;
+                white-space: nowrap;
+            }
+            .creator-split-dropdown > .creator-split-main {
+                border-radius: 6px 0 0 6px;
+            }
+            .creator-split-dropdown > .creator-split-toggle {
+                min-width: 27px;
+                padding-inline: 6px;
+                border-left: 0;
+                border-radius: 0 6px 6px 0;
+            }
+            .creator-dropdown-menu {
+                position: absolute;
+                z-index: 30;
+                top: calc(100% + 5px);
+                left: 0;
+                display: flex;
+                flex-direction: column;
+                min-width: max(100%, 160px);
+                max-height: min(320px, 55vh);
+                overflow-y: auto;
+                padding: 5px;
+                border: 1px solid var(--border);
+                border-radius: 8px;
+                background: var(--card-bg);
+                box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+            }
+            .creator-dropdown-menu[hidden] {
+                display: none;
+            }
+            .creator-dropdown-menu > button {
+                width: 100%;
+                min-height: 32px;
+                padding: 6px 10px;
+                border: 0;
+                border-radius: 5px;
+                background: transparent;
+                text-align: left;
+                white-space: nowrap;
+            }
+            .creator-dropdown-menu > button:hover,
+            .creator-dropdown-menu > button[aria-checked="true"] {
+                background: var(--hover-bg);
+                color: var(--primary);
+            }
+            .creator-chapter-editor {
+                min-height: 430px;
+                max-height: 62vh;
+                overflow: auto;
+                border: 1px solid var(--border);
+                border-top: 0;
+                border-radius: 0 0 9px 9px;
+                padding: 16px;
+                background: var(--card-bg);
+                color: var(--text);
+                line-height: 1.65;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+                outline: 0;
+            }
+            .creator-chapter-editor:focus {
+                border-color: var(--primary);
+                box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
+            }
+            .creator-chapter-editor p {
+                margin: 0 0 .75em;
+                white-space: pre-wrap;
+            }
+            .creator-chapter-editor .creator-inline-bold { font-weight: 700; }
+            .creator-chapter-editor .creator-inline-italic { font-style: italic; }
+            .creator-chapter-editor .creator-inline-underline { text-decoration-line: underline; }
+            .creator-chapter-editor .creator-inline-strike { text-decoration-line: line-through; }
+            .creator-chapter-editor .creator-inline-underline.creator-inline-strike {
+                text-decoration-line: underline line-through;
+            }
+            .creator-chapter-editor blockquote {
+                margin: .8em 1.8em;
+                padding: .35em 1em;
+                border-left: 3px solid var(--primary);
+                background: var(--hover-bg);
+            }
+            .creator-chapter-editor [data-media-node] {
+                display: block;
+                width: fit-content;
+                max-width: 100%;
+                margin: 12px 0;
+                padding: 5px;
+                border: 1px solid transparent;
+                border-radius: 8px;
+            }
+            .creator-chapter-editor [data-media-node].selected {
+                border-color: var(--primary);
+                outline: 2px solid color-mix(in srgb, var(--primary) 18%, transparent);
+            }
+            .creator-chapter-editor [data-media-node] img,
+            .creator-chapter-editor [data-media-node] video {
+                display: block;
+                max-width: min(100%, 640px);
+                max-height: 420px;
+                object-fit: contain;
+            }
+            .creator-chapter-editor [data-media-node] audio {
+                max-width: 100%;
+            }
+            .creator-chapter-editor ol[data-list-type="small-number"] {
+                font-size: .88em;
+            }
+            dialog.creator-editor-popup {
+                width: min(820px, calc(100vw - 28px));
+                max-width: none;
+                max-height: min(82vh, 760px);
+                padding: 0;
+                border: 0;
+                border-radius: 15px;
+                overflow: visible;
+                background: transparent;
+                color: var(--text);
+            }
+            dialog.creator-editor-popup::backdrop {
+                background: var(--overlay);
+                backdrop-filter: blur(2px);
+            }
+            .creator-editor-popup-card {
+                width: 100%;
+                max-height: min(82vh, 760px);
+                overflow: hidden;
+            }
+            .creator-editor-popup .modal-body {
+                min-width: 0;
+            }
+            .creator-editor-popup .form {
+                gap: 14px;
+            }
+            .creator-editor-popup .modal-foot {
+                margin: 0 -20px -20px;
+            }
+            .creator-media-library-toolbar {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                margin-bottom: 14px;
+                color: var(--text-muted);
+                font-size: 13px;
+            }
+            .creator-media-library-grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+                gap: 12px;
+                max-height: min(55vh, 510px);
+                overflow: auto;
+                padding: 2px;
+            }
+            .creator-media-library-item {
+                min-width: 0;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                padding: 9px;
+                border: 1px solid var(--border);
+                border-radius: 10px;
+                background: var(--card-bg);
+                color: var(--text);
+                text-align: left;
+                cursor: pointer;
+                transition: border-color .15s ease, background .15s ease, opacity .15s ease;
+            }
+            .creator-media-library-item:hover,
+            .creator-media-library-item:focus-visible {
+                border-color: var(--primary);
+                background: var(--hover-bg);
+                outline: none;
+            }
+            .creator-media-library-item[aria-disabled="true"] {
+                opacity: .55;
+                pointer-events: none;
+            }
+            .creator-media-library-preview {
+                height: 112px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                overflow: hidden;
+                border-radius: 7px;
+                background: var(--hover-bg);
+            }
+            .creator-media-library-preview img,
+            .creator-media-library-preview video {
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
+            }
+            .creator-media-library-preview audio {
+                width: calc(100% - 12px);
+                max-width: 100%;
+            }
+            .creator-media-library-meta {
+                min-width: 0;
+                display: flex;
+                flex-direction: column;
+                gap: 3px;
+            }
+            .creator-media-library-meta strong {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                font-size: 13px;
+            }
+            .creator-media-library-meta span {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                color: var(--text-muted);
+                font-size: 11px;
+            }
+            .creator-media-library-item > button {
+                width: 100%;
+                margin-top: auto;
+            }
+            @media (max-width: 520px) {
+                dialog.creator-editor-popup {
+                    width: calc(100vw - 16px);
+                    max-height: 88vh;
+                }
+                .creator-media-library-grid {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 8px;
+                }
+                .creator-media-library-item {
+                    padding: 7px;
+                }
+            }
+            .modal-card.creator-chapter-fullscreen {
+                position: fixed !important;
+                inset: 0 !important;
+                width: 100vw !important;
+                max-width: none !important;
+                height: 100dvh !important;
+                max-height: none !important;
+                margin: 0 !important;
+                border-radius: 0 !important;
+                overflow: auto !important;
+                z-index: 9999;
+            }
+            .modal-card.creator-chapter-fullscreen .creator-chapter-editor {
+                max-height: none;
+                min-height: calc(100dvh - 230px);
             }
             .drop {
                 border: 1px dashed var(--border);
@@ -1531,6 +1818,33 @@
                 line-height: 1.75;
                 max-height: 55vh;
                 overflow: auto;
+            }
+            .chapter-view [data-media-node] {
+                display: block;
+                width: fit-content;
+                max-width: 100%;
+                margin: 1em 0;
+                padding: 0;
+                white-space: normal;
+            }
+            .chapter-view [data-media-node] img,
+            .chapter-view [data-media-node] video {
+                display: block;
+                width: auto;
+                max-width: min(100%, 720px);
+                max-height: 65vh;
+                object-fit: contain;
+                border-radius: 8px;
+            }
+            .chapter-view [data-media-node] audio {
+                display: block;
+                width: min(100%, 520px);
+                max-width: 100%;
+            }
+            .chapter-view [data-media-node] a {
+                display: inline-block;
+                margin-top: 4px;
+                font-size: 0.9em;
             }
 
             .entity-card.collapsible {
@@ -2488,6 +2802,8 @@
         <script src="../../libs/epub/jszip.min.js"></script>
         <script src="../../libs/epub/jspdf.umd.min.js"></script>
         <script src="../../libs/i18n/i18n.js"></script>
+        <script src="../mdt/library/shared/mdt-parser.js"></script>
+        <script src="chapter-editor.js"></script>
         <script src="app.js"></script>
     </body>
 </html>

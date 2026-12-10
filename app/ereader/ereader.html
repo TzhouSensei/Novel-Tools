@@ -1335,35 +1335,9 @@
         </div>
 
         <script src="../../libs/i18n/i18n.js"></script>
+        <script src="../../libs/capacitor/native-bridge.js"></script>
+        <script src="../../libs/local-files.js"></script>
         <script src="reader.js"></script>
-        <script>
-            let uiVisible = false;
-
-            function toggleUI(show) {
-                uiVisible = show;
-                document.body.classList.toggle("ui-visible", uiVisible);
-            }
-
-            document.addEventListener("click", function (e) {
-                const main = document.getElementById("main-container");
-                const toc = document.getElementById("toc");
-                const tocpanel = document.getElementById("toc-overlay");
-                const tools = document.getElementById("floating-tools");
-                const lang = document.querySelector(".lang-wrapper");
-                const find = document.querySelector(".fnr-box");
-                const menubox = document.getElementById("floating-menu-box");
-                const menubtn = document.getElementById("floating-menu-btn");
-                if (main && main.contains(e.target)) return;
-                if (lang && lang.contains(e.target)) return;
-                if (tools && tools.contains(e.target)) return;
-                if (toc && toc.contains(e.target)) return;
-                if (tocpanel && tocpanel.contains(e.target)) return;
-                if (find && find.contains(e.target)) return;
-                if (menubox && menubox.contains(e.target)) return;
-                if (menubtn && menubtn.contains(e.target)) return;
-                toggleUI(!uiVisible);
-            });
-        </script>
         <script>
             const btn = document.querySelector(".floating-btn");
             const reader = document.getElementById("reader-center");

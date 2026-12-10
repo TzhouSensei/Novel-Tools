@@ -44,6 +44,44 @@
         }
     }
 
+    // Never treat an ordinary browser/Electron parent as a native host.
+    // Cross-origin access is intentionally guarded.
+    function hasNativeParent() {
+        if (!isInIframe()) return false;
+        try {
+            var parentCapacitor = window.parent.Capacitor;
+            return !!(
+                parentCapacitor &&
+                typeof parentCapacitor.isNativePlatform === "function" &&
+                parentCapacitor.isNativePlatform() &&
+                parentCapacitor.Plugins
+            );
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function browserDownload(blob, name) {
+        try {
+            if (!(blob instanceof Blob)) {
+                blob = new Blob([blob], { type: "application/octet-stream" });
+            }
+            var url = URL.createObjectURL(blob);
+            var anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.download = name || "download";
+            anchor.style.display = "none";
+            (document.body || document.documentElement).appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+            return true;
+        } catch (error) {
+            console.error("[NATIVE-BRIDGE][FALLBACK] Browser download failed:", error);
+            return false;
+        }
+    }
+
     var pendingRequests = new Map();
 
     function blobToBase64(blob) {
@@ -119,12 +157,20 @@
         if (!hasFilesystem()) {
             return { success: false, error: "Filesystem not available" };
         }
-        await Capacitor.Plugins.Filesystem.writeFile({
+        var writeOptions = {
             path: path,
             data: data,
-            directory: options.directory || "Documents",
             encoding: options.encoding || "utf8",
-        });
+        };
+        if (options.directory) {
+            writeOptions.directory = options.directory;
+        } else if (
+            !/^(?:file|content):\/\//i.test(path) &&
+            !String(path).startsWith("/")
+        ) {
+            writeOptions.directory = "Documents";
+        }
+        await Capacitor.Plugins.Filesystem.writeFile(writeOptions);
         return { success: true };
     }
 
@@ -143,7 +189,7 @@
     }
 
     async function nativeDownloadFile(blobOrBase64, name, contentType) {
-        if (!hasFilesystem()) return false;
+        if (!hasCapacitorPlugins() || !Capacitor.Plugins.FileSharer) return false;
 
         let base64;
 
@@ -182,7 +228,7 @@
         if (!hasFilePicker()) return null;
         var result = await Capacitor.Plugins.FilePicker.pickFiles({
             types: options.types || ["application/octet-stream"],
-            multiple: false,
+            multiple: !!options.multiple,
             readData: true,
         });
         var picked = result && result.files ? result.files[0] : null;
@@ -194,7 +240,18 @@
                       path: picked.path,
                   })
               ).data;
-        return base64ToFile(data, picked.name, picked.mimeType);
+        return {
+            file: base64ToFile(data, picked.name, picked.mimeType),
+            path: picked.path || picked.uri || "",
+        };
+    }
+
+    async function nativeReadPickedFile(path, name, mimeType) {
+        if (!hasFilesystem()) {
+            throw new Error("Filesystem is not available to read the linked file.");
+        }
+        var result = await Capacitor.Plugins.Filesystem.readFile({ path: path });
+        return base64ToFile(result.data, name, mimeType);
     }
 
     async function processRequest(request) {
@@ -233,9 +290,17 @@
                     return {
                         success: true,
                         result: {
-                            file: result,
+                            file: result && result.file,
+                            path: result && result.path,
                         },
                     };
+                case "readPickedFile":
+                    result = await nativeReadPickedFile(
+                        request.payload.path,
+                        request.payload.name,
+                        request.payload.mimeType,
+                    );
+                    return { success: true, result: { file: result } };
                 case "isNative":
                     return { success: true, result: isCapacitorNative() };
                 case "canPick":
@@ -325,16 +390,20 @@
             return;
         }
 
-        sendResponse(
-            event.source,
-            data.requestId,
-            false,
-            null,
-            "[NATIVE-BRIDGE][ERROR] Native bridge not available",
-        );
+        // A non-Capacitor browser/Electron host is a supported runtime.
+        // Reply with a capability result instead of rejecting the iframe's
+        // request; the caller can then use its browser download fallback.
+        sendResponse(event.source, data.requestId, true, {
+            nativeAvailable: false,
+            fallback: true,
+            reason: "Native bridge unavailable; use browser APIs",
+        });
     });
 
     async function writeFile(path, data, options) {
+        if (isInIframe() && !hasNativeParent()) {
+            return { success: false, fallback: true, error: "Native filesystem unavailable" };
+        }
         if (isInIframe()) {
             var request = {
                 type: BRIDGE_TYPE_REQUEST,
@@ -354,6 +423,9 @@
     }
 
     async function appendFile(path, data, options) {
+        if (isInIframe() && !hasNativeParent()) {
+            return { success: false, fallback: true, error: "Native filesystem unavailable" };
+        }
         if (hasFilesystem()) {
             return await nativeAppendFile(path, data, options);
         }
@@ -372,34 +444,58 @@
     }
 
     async function downloadFile(blob, name) {
-        if (isInIframe()) {
-            var base64 = await blobToBase64(blob);
-            var request = {
-                type: BRIDGE_TYPE_REQUEST,
-                protocolVersion: PROTOCOL_VERSION,
-                requestId: generateRequestId(),
-                action: "downloadFile",
-                payload: { blob: base64, name: name },
-                hop: 0,
-            };
-            return await forwardToParent(request);
-        }
-        if (hasCapacitorPlugins() && Capacitor.Plugins.FileSharer) {
-            return await nativeDownloadFile(
-                blob,
-                name,
-                blob?.type || "application/octet-stream",
-            );
+        // Prefer the real native saver only when a Capacitor host is known.
+        if (isInIframe() && hasNativeParent()) {
+            try {
+                var base64 = await blobToBase64(blob);
+                var request = {
+                    type: BRIDGE_TYPE_REQUEST,
+                    protocolVersion: PROTOCOL_VERSION,
+                    requestId: generateRequestId(),
+                    action: "downloadFile",
+                    payload: {
+                        blob: base64,
+                        name: name,
+                        contentType: blob && blob.type ? blob.type : "application/octet-stream",
+                    },
+                    hop: 0,
+                };
+                var parentResult = await forwardToParent(request);
+                if (
+                    !parentResult ||
+                    parentResult.fallback ||
+                    parentResult.success === false
+                ) {
+                    return browserDownload(blob, name);
+                }
+                return true;
+            } catch (error) {
+                console.warn("[NATIVE-BRIDGE][FALLBACK] Parent native save failed; using browser download.", error);
+            }
         }
 
-        return false;
+        if (hasCapacitorPlugins() && Capacitor.Plugins.FileSharer) {
+            try {
+                var nativeResult = await nativeDownloadFile(
+                    blob,
+                    name,
+                    blob && blob.type ? blob.type : "application/octet-stream",
+                );
+                if (nativeResult !== false && nativeResult !== null) return true;
+            } catch (error) {
+                console.warn("[NATIVE-BRIDGE][FALLBACK] Native save failed; using browser download.", error);
+            }
+        }
+
+        return browserDownload(blob, name);
     }
 
     async function save(blob, name) {
         return await downloadFile(blob, name);
     }
 
-    async function pickFile(options) {
+    async function pickFileReference(options) {
+        if (isInIframe() && !hasNativeParent()) return null;
         if (isInIframe()) {
             var request = {
                 type: BRIDGE_TYPE_REQUEST,
@@ -410,10 +506,7 @@
                 hop: 0,
             };
             var result = await forwardToParent(request);
-            if (result && result.file) {
-                return result.file;
-            }
-            return null;
+            return result && result.file ? result : null;
         }
         if (hasFilePicker()) {
             return await nativePickFile(options);
@@ -422,10 +515,49 @@
         return null;
     }
 
+    async function pickFile(options) {
+        var result = await pickFileReference(options);
+        return result ? result.file : null;
+    }
+
+    async function readPickedFile(path, name, mimeType) {
+        if (isInIframe() && !hasNativeParent()) {
+            throw new Error("Native filesystem is unavailable.");
+        }
+        if (isInIframe()) {
+            var request = {
+                type: BRIDGE_TYPE_REQUEST,
+                protocolVersion: PROTOCOL_VERSION,
+                requestId: generateRequestId(),
+                action: "readPickedFile",
+                payload: { path: path, name: name, mimeType: mimeType },
+                hop: 0,
+            };
+            var result = await forwardToParent(request);
+            if (result && result.file) return result.file;
+            throw new Error("The linked file could not be read.");
+        }
+        return await nativeReadPickedFile(path, name, mimeType);
+    }
+
     function canPick() {
         if (hasFilePicker()) return true;
-        if (isInIframe()) return true;
-        return false;
+        if (!isInIframe()) return false;
+
+        // An iframe is not automatically backed by a native host. Only
+        // advertise picker support when its parent is a real Capacitor
+        // native runtime with the FilePicker plugin; otherwise let the
+        // browser/Electron file input handle the selection.
+        try {
+            var parentCapacitor = window.parent.Capacitor;
+            return !!(
+                hasNativeParent() &&
+                parentCapacitor.Plugins &&
+                parentCapacitor.Plugins.FilePicker
+            );
+        } catch (error) {
+            return false;
+        }
     }
 
     function isNative() {
@@ -440,6 +572,8 @@
         downloadFile: downloadFile,
         save: save,
         pickFile: pickFile,
+        pickFileReference: pickFileReference,
+        readPickedFile: readPickedFile,
         _protocol: {
             VERSION: PROTOCOL_VERSION,
             MAX_HOPS: MAX_HOPS,

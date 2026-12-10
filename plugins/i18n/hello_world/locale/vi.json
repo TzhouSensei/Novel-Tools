@@ -1,0 +1,12 @@
+[
+  {
+    "lang_code": "vi",
+    "lang_display_name": "Tiếng Việt",
+    "display": true,
+    "plugin_override_mode": false,
+    "plugin_lang_code_overrided": "vi"
+  },
+  {
+    "hello_world.greeting": "Xin chào thế giới!"
+  }
+]

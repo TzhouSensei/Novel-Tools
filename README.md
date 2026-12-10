@@ -5,6 +5,50 @@ A lightweight, cross-platform application developed by a Vietnamese developer fo
 Novel Tools is designed to work completely offline while providing a modern workflow for both readers and editors.
 
 ---
+---
+
+# 🔌 Plugins
+
+This project employs a plugin architecture where major components are organized as modular plugins under the `plugins/` directory. Each plugin corresponds to a specific application module and can be managed independently.
+
+## Core Plugins
+
+- **Converter** (`plugins/converter/`): Novel format conversion between multiple layouts (MDT Layout, Public Layout). Supports regex-based rendering, delimiter export, and version switching.
+- **Creator** (`plugins/creator/`): Offline worldbuilding and novel production workspace using IndexedDB. Generates EPUB/TXT/Kindle files locally without data upload.
+- **MDT (Máy Đọc Truyện)** (`plugins/mdt/`): Core reading and editing engine with regex rendering, chapter detection, and modular parser architecture. Supports Version 1 (MDT Core) and Version 2 (Extended Engine).
+- **Info Editor** (`plugins/info/`): Editing EPUB metadata including title, author, category, and description.
+- **E-Reader** (`plugins/ereader/`): EPUB/TXT reading interface with table of contents, search, highlighting, bookmark system, and progress export/import.
+
+## Plugin Architecture
+
+- **Built-in plugins**: Directly loaded from the `plugins/` directory
+- **Installed plugins**: ZIP archives validated and staged under `plugins/<module>/<plugin-id>/`
+- **Custom plugins**: Manually placed in `plugins/custom/<plugin-id>/` with valid `META.json` or `manifest.json`
+
+## Plugin Installation
+
+1. Use **Add Plugin** to select a ZIP file
+2. The installer validates the archive and metadata
+3. Files are staged under `plugins/<module>/<plugin-id>/`
+4. Each plugin is left disabled until the user enables it
+
+## Plugin Structure
+
+Built-in plugins follow this layout:
+```
+plugins/
+├── custom/<plugin-id>/           # META.json, app.js, index.html
+├── info/<plugin-id>.json
+├── routes/<plugin-id>/route.js   # optional
+├── i18n/<plugin-id>/locale/      # optional
+└── override/                     # Function override bridge
+```
+
+For more details on plugin metadata, entry points, and lifecycle, see the [Plugins Documentation](./plugins/readme.md).
+
+---
+
+# ✨ Features
 
 # ✨ Features
 

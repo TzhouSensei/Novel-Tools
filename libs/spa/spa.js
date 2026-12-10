@@ -1,7 +1,7 @@
 (function () {
     "use strict";
 
-    const ROUTES = [
+    let ROUTES = [
         {
             path: "",
             i18n: "spa.nav.overview",
@@ -88,7 +88,7 @@
         },
     ];
 
-    const ROUTE_TITLES = {
+    let ROUTE_TITLES = {
         "": "Tổng quan",
         mdt: "📚 MDT Library",
         "mdt/editor": "✏️ Chỉnh sửa truyện",
@@ -111,7 +111,26 @@
     let currentRoute = null;
     let isNavigating = false;
     let isGoingBack = false;
+    let pendingEpubFile = null;
+    let pluginModeLocked = true;
+    const PLUGIN_MODE_STORAGE_KEY = "pluginModeEnabled";
+    function readPluginMode() {
+        try {
+            const stored = localStorage.getItem(PLUGIN_MODE_STORAGE_KEY);
+            if (stored === null) {
+                localStorage.setItem(PLUGIN_MODE_STORAGE_KEY, "false");
+                return false;
+            }
+            return stored === "true";
+        } catch (error) {
+            console.error("[spa] Unable to read Plugin Mode setting.", error);
+            return false;
+        }
+    }
+
+    let pluginMode = readPluginMode();
     const routeOrigins = {};
+    const pluginRouteOwners = new Map();
     function tl(key) {
         return window.t && typeof window.t === "function" ? window.t(key) : key;
     }
@@ -301,6 +320,45 @@
                 "en-us";
             window.syncLangSelect(lang);
         }
+        updatePluginModeButton();
+    }
+
+    function updatePluginModeButton() {
+        const button = document.getElementById("pluginModeToggle");
+        if (!button) return;
+        const isHome = !!currentRoute && currentRoute.path === "";
+        button.hidden = !isHome || pluginModeLocked || pluginMode;
+        const dialog = document.getElementById("pluginSafetyDialog");
+        if (!isHome && dialog?.open) dialog.close();
+        button.setAttribute("aria-pressed", pluginMode ? "true" : "false");
+        button.textContent = tl(
+            pluginMode ? "spa.plugin.enabled" : "spa.plugin.mode",
+        );
+    }
+
+    function setPluginModeLocked(locked) {
+        pluginModeLocked = !!locked;
+        if (pluginModeLocked && pluginMode) {
+            pluginMode = false;
+            try {
+                localStorage.setItem(PLUGIN_MODE_STORAGE_KEY, "false");
+            } catch (error) {
+                console.error(
+                    "[spa] Unable to save Plugin Mode setting.",
+                    error,
+                );
+            }
+        }
+        if (currentRoute && !currentRoute.frame) renderHome();
+        updatePluginModeButton();
+    }
+
+    function postPluginModeState(frame) {
+        if (!frame || !frame.contentWindow) return;
+        frame.contentWindow.postMessage(
+            { action: "plugin-mode-state", enabled: pluginMode },
+            "*",
+        );
     }
 
     var PIN_ICON_OFF =
@@ -407,6 +465,72 @@
         );
     }
 
+    function renderPluginHomeCards() {
+        let html = "";
+        for (const route of ROUTES) {
+            if (!route.path.startsWith("plugin/")) continue;
+            if (!route.frame) continue;
+            const parts = route.path.split("/");
+            const slug = parts.slice(2).join("/") || "";
+            const title = route.title || slug || "Plugin";
+            html += homeCard(
+                route.path,
+                "🔌",
+                route.i18n || "",
+                route.desc || "",
+                title,
+                title,
+            );
+        }
+        return html;
+    }
+
+    async function loadPluginRoutes(pluginId, installedFiles = []) {
+        if (!/^[a-z0-9_]+$/.test(pluginId) || !Array.isArray(installedFiles)) {
+            throw new TypeError("Invalid plugin route source.");
+        }
+        const routeFile = `plugins/routes/${pluginId}/route.js`;
+        if (!installedFiles.includes(routeFile)) return [];
+        try {
+            const module = await import(`../../${routeFile}`);
+            if (!module || typeof module.register !== "function") {
+                throw new TypeError(
+                    `Plugin "${pluginId}" route.js must export register(api).`,
+                );
+            }
+            let registeredPaths = [];
+            const api = {
+                register: (routes) => {
+                    if (registeredPaths.length) {
+                        throw new Error(
+                            `Plugin "${pluginId}" called api.register() more than once.`,
+                        );
+                    }
+                    registeredPaths = registerPluginRoutes(
+                        pluginId,
+                        routes,
+                        installedFiles,
+                    );
+                    return [...registeredPaths];
+                },
+            };
+            await module.register(api);
+            if (!registeredPaths.length) {
+                throw new Error(
+                    `Plugin "${pluginId}" route.js did not register any routes.`,
+                );
+            }
+            if (currentRoute && !currentRoute.frame) renderHome();
+            return registeredPaths;
+        } catch (error) {
+            console.warn(
+                `[spa] Failed to load routes for plugin "${pluginId}":`,
+                error,
+            );
+            throw error;
+        }
+    }
+
     function renderHome() {
         const box = document.getElementById("homeView");
         if (!box) return;
@@ -415,7 +539,7 @@
             '<h1 data-i18n="spa.home.title">⚡ Novel Tools</h1>' +
             '<p class="muted" data-i18n="spa.home.subtitle">Bộ công cụ tiểu thuyết — chọn một công cụ để bắt đầu.</p>' +
             "</div></div>" +
-            '<div class="home-grid">' +
+            '<div class="home-grid" id="home-grid">' +
             homeCard(
                 "mdt",
                 "📚",
@@ -472,8 +596,167 @@
                 "About & Donate",
                 "Thông tin dự án và cách ủng hộ",
             ) +
+            renderPluginHomeCards() +
+            '</div><hr><div id="plugin-zone" hidden>' +
+            '<div class="plugin-grid"></div>' +
+            '<button type="button" class="plugin-folder" data-plugin-action="select-folder" data-i18n="spa.plugin.selectFolder" hidden>Choose Plugin Folder</button>' +
+            '<button type="button" class="add-plugin" data-i18n="spa.plugin.add">Add Plugin</button>' +
             "</div>";
+        const pluginZone = document.getElementById("plugin-zone");
+        if (pluginZone) pluginZone.hidden = pluginModeLocked || !pluginMode;
         applyShellI18n();
+        window.dispatchEvent(new Event("plugin-home-render"));
+    }
+
+    function enablePluginMode() {
+        if (
+            pluginModeLocked ||
+            pluginMode ||
+            !currentRoute ||
+            currentRoute.path !== ""
+        ) {
+            return;
+        }
+        try {
+            localStorage.setItem(PLUGIN_MODE_STORAGE_KEY, "true");
+        } catch (error) {
+            console.error("[spa] Unable to save Plugin Mode setting.", error);
+            toast(`${tl("spa.plugin.mode")}: ${error.message}`);
+            return;
+        }
+        pluginMode = true;
+        if (currentRoute && !currentRoute.frame) renderHome();
+        updatePluginModeButton();
+        window.dispatchEvent(new Event("plugin-mode-enabled"));
+        postPluginModeState(document.getElementById("toolFrame"));
+    }
+
+    function registerPluginRoutes(pluginId, routes, installedFiles = []) {
+        if (!/^[a-z0-9_]+$/.test(pluginId) || !Array.isArray(routes)) {
+            throw new TypeError("Invalid plugin route registration.");
+        }
+        const files = new Set(installedFiles);
+        const requireFileOwnership = installedFiles.length > 0;
+        const pending = [];
+        for (const route of routes) {
+            if (
+                !route ||
+                typeof route !== "object" ||
+                typeof route.path !== "string"
+            ) {
+                throw new TypeError(
+                    `Plugin "${pluginId}" has an invalid route.`,
+                );
+            }
+            const slug = route.path.replace(/^\/+|\/+$/g, "");
+            if (
+                !slug ||
+                slug.length > 100 ||
+                !/^[a-z0-9][a-z0-9/_-]*$/.test(slug) ||
+                slug.split("/").some((part) => part === "." || part === "..")
+            ) {
+                throw new TypeError(
+                    `Plugin "${pluginId}" has an unsafe route path.`,
+                );
+            }
+            const path = `plugin/${pluginId}/${slug}`;
+            const frame = typeof route.frame === "string" ? route.frame : "";
+            if (
+                !frame.startsWith("plugins/") ||
+                !/\.html?$/i.test(frame) ||
+                frame.includes("\\") ||
+                frame
+                    .split("/")
+                    .some((part) => part === "." || part === "..") ||
+                (requireFileOwnership && !files.has(frame))
+            ) {
+                throw new TypeError(
+                    `Plugin "${pluginId}" route "${path}" targets a file it does not own.`,
+                );
+            }
+            const title =
+                typeof route.title === "string"
+                    ? route.title.trim().slice(0, 120)
+                    : "";
+            const nav =
+                typeof route.nav === "string" && route.nav.trim()
+                    ? route.nav.trim().slice(0, 100)
+                    : `plugin/${pluginId}`;
+            if (
+                !/^[a-zA-Z0-9][a-zA-Z0-9/_-]*$/.test(nav) ||
+                nav.split("/").some((part) => part === "." || part === "..")
+            ) {
+                throw new TypeError(
+                    `Plugin "${pluginId}" route "${path}" has an invalid nav group.`,
+                );
+            }
+            const routeI18n =
+                typeof route.i18n === "string" ? route.i18n.trim() : "";
+            if (!title && !routeI18n) {
+                throw new TypeError(
+                    `Plugin "${pluginId}" route "${path}" must provide a title or translation key.`,
+                );
+            }
+            const existing = ROUTES.find((item) => item.path === path);
+            if (existing) {
+                const owner = pluginRouteOwners.get(path) || "core";
+                throw new Error(
+                    `Route conflict "${path}": plugin "${pluginId}" conflicts with "${owner}".`,
+                );
+            }
+            if (pending.some((item) => item.path === path)) {
+                throw new Error(
+                    `Plugin "${pluginId}" declares route "${path}" more than once.`,
+                );
+            }
+            pending.push({
+                path,
+                i18n: routeI18n
+                    ? routeI18n.startsWith(`plugin.${pluginId}.`)
+                        ? routeI18n
+                        : `plugin.${pluginId}.${routeI18n}`
+                    : "",
+                nav,
+                frame,
+                title,
+                desc:
+                    typeof route.desc === "string"
+                        ? route.desc.trim().slice(0, 240)
+                        : "",
+            });
+        }
+        for (const route of pending) {
+            ROUTES.push(route);
+            pluginRouteOwners.set(route.path, pluginId);
+            if (route.title) ROUTE_TITLES[route.path] = route.title;
+        }
+        return pending.map((route) => route.path);
+    }
+
+    function unregisterPluginRoutes(pluginId) {
+        const removed = new Set();
+        ROUTES = ROUTES.filter((route) => {
+            if (pluginRouteOwners.get(route.path) !== pluginId) return true;
+            removed.add(route.path);
+            pluginRouteOwners.delete(route.path);
+            delete ROUTE_TITLES[route.path];
+            return false;
+        });
+        if (currentRoute && removed.has(currentRoute.path)) {
+            go("", true);
+        } else if (currentRoute && !currentRoute.frame && removed.size) {
+            renderHome();
+        }
+    }
+
+    function navigatePluginRoute(pluginId, routePath) {
+        const path = `plugin/${pluginId}/${normalizePath(routePath)}`;
+        if (pluginRouteOwners.get(path) !== pluginId) {
+            throw new RangeError(
+                `Plugin "${pluginId}" does not own route "${path}".`,
+            );
+        }
+        go(path, true);
     }
 
     function frameCurrentLoaded(route) {
@@ -485,6 +768,86 @@
         } catch (e) {
             return false;
         }
+    }
+
+    function deliverPendingEpubFile() {
+        const readerRoute = findRoute("ereader/read");
+        const frame = document.getElementById("toolFrame");
+        if (!pendingEpubFile || !frameCurrentLoaded(readerRoute) || !frame) {
+            return;
+        }
+
+        frame.contentWindow.postMessage(
+            { action: "open-epub-file", file: pendingEpubFile },
+            "*",
+        );
+        pendingEpubFile = null;
+    }
+
+    async function openEpubFile(file, path) {
+        let epubFile = file;
+        let epubPath = path;
+
+        // Handle case where file might not be a proper File instance
+        if (!(epubFile instanceof File)) {
+            // Try to convert to File if possible
+            // Handle cases where file might be a FileSystemFileHandle, blob, or other type
+            if (epubFile && epubFile.file) {
+                // It's an object with a 'file' property (e.g., from file handle)
+                epubFile = epubFile.file;
+            }
+            if (!(epubFile instanceof File)) {
+                // Try to create a File from blob or other readable
+                try {
+                    if (epubFile instanceof Blob) {
+                        // Guess name from last part of path or use default
+                        const name = epubFile.name || "book.epub";
+                        epubFile = new File([epubFile], name, {
+                            type: epubFile.type || "application/epub+zip",
+                        });
+                    } else if (
+                        typeof epubFile === "string" ||
+                        typeof epubFile === "undefined"
+                    ) {
+                        throw new TypeError("An EPUB File is required.");
+                    }
+                } catch (e) {
+                    throw new TypeError("An EPUB File is required.");
+                }
+            }
+        }
+
+        // If sourcePath is provided, use direct file access instead of pendingEpubFile
+        if (epubPath && typeof epubPath === "string") {
+            // Use direct file system access via localFileAccess
+            try {
+                const readReference = await localFileAccess.read({
+                    fileHandle: undefined,
+                    sourcePath: epubPath,
+                    mimeType: "application/epub+zip",
+                });
+                // Read the file content and create a File object
+                const arrayBuffer = await readReference.arrayBuffer();
+                epubFile = new File(
+                    [arrayBuffer],
+                    epubPath.split("/").pop() || "book.epub",
+                    {
+                        type: "application/epub+zip",
+                    },
+                );
+            } catch (readError) {
+                console.warn(
+                    "Direct file read failed, falling back to pendingEpubFile:",
+                    readError,
+                );
+                // Fall back to the original pendingEpubFile behavior
+                epubPath = null;
+            }
+        }
+
+        pendingEpubFile = epubFile;
+        go("ereader/read", true);
+        deliverPendingEpubFile();
     }
 
     const BASE = (function () {
@@ -540,6 +903,7 @@
         frame.hidden = false;
 
         currentRoute = route;
+        updatePluginModeButton();
 
         if (!frameCurrentLoaded(route)) {
             isNavigating = true;
@@ -611,7 +975,7 @@
         updatePinButton();
     }
 
-    function init() {
+    async function init() {
         const frame = document.getElementById("toolFrame");
 
         $$("[data-route]").forEach((el) => {
@@ -630,6 +994,60 @@
         const backBtn = document.getElementById("backBtn");
         if (backBtn) {
             backBtn.addEventListener("click", goBack);
+        }
+
+        const pluginModeButton = document.getElementById("pluginModeToggle");
+        if (pluginModeButton) {
+            pluginModeButton.addEventListener("click", () => {
+                if (pluginMode || !currentRoute || currentRoute.path !== "") {
+                    return;
+                }
+                const dialog = document.getElementById("pluginSafetyDialog");
+                const acknowledge = document.getElementById(
+                    "pluginSafetyAcknowledge",
+                );
+                const confirmButton = document.getElementById(
+                    "pluginSafetyConfirm",
+                );
+                const cancelButton =
+                    document.getElementById("pluginSafetyCancel");
+                if (
+                    !dialog ||
+                    typeof dialog.showModal !== "function" ||
+                    !acknowledge ||
+                    !confirmButton ||
+                    !cancelButton
+                ) {
+                    if (window.confirm(tl("spa.plugin.warningBody"))) {
+                        enablePluginMode();
+                    }
+                    return;
+                }
+                acknowledge.checked = false;
+                confirmButton.disabled = true;
+                dialog.showModal();
+            });
+        }
+
+        const safetyDialog = document.getElementById("pluginSafetyDialog");
+        if (safetyDialog) {
+            const acknowledge = document.getElementById(
+                "pluginSafetyAcknowledge",
+            );
+            const confirmButton = document.getElementById(
+                "pluginSafetyConfirm",
+            );
+            const cancelButton = document.getElementById("pluginSafetyCancel");
+            acknowledge.addEventListener("change", () => {
+                confirmButton.disabled = !acknowledge.checked;
+            });
+            confirmButton.addEventListener("click", () => {
+                if (acknowledge.checked) safetyDialog.close("enable");
+            });
+            cancelButton.addEventListener("click", () => safetyDialog.close());
+            safetyDialog.addEventListener("close", () => {
+                if (safetyDialog.returnValue === "enable") enablePluginMode();
+            });
         }
 
         const creationToggle = document.getElementById("creationToggle");
@@ -656,8 +1074,10 @@
 
         if (frame) {
             frame.addEventListener("load", () => {
+                postPluginModeState(frame);
                 if (isNavigating) {
                     isNavigating = false;
+                    deliverPendingEpubFile();
                     return;
                 }
 
@@ -673,6 +1093,7 @@
                             routeOrigins[r.path] = currentRoute.path;
                         }
                         currentRoute = r;
+                        updatePluginModeButton();
                         document.title = routeTitle(r) + " — Novel Tools";
                         setBreadcrumb(routeTitle(r));
                         setActive(r.nav);
@@ -680,6 +1101,7 @@
                     }
 
                     if (r) applyTopbarVisibility(r);
+                    deliverPendingEpubFile();
                 } catch (e) {}
             });
         }
@@ -692,6 +1114,14 @@
         });
 
         window.addEventListener("message", (e) => {
+            if (
+                e.source === frame?.contentWindow &&
+                e.data &&
+                e.data.action === "plugin-mode-status-request"
+            ) {
+                postPluginModeState(frame);
+                return;
+            }
             if (e.data && e.data.action === "close_editor_iframe") {
                 go("infoeditor", true);
             }
@@ -701,7 +1131,18 @@
             window.onI18nChange(onLangChanged);
         }
 
-        window.spaTool = { go: go, back: goBack, toast: toast };
+        window.spaTool = {
+            go,
+            back: goBack,
+            openEpubFile,
+            toast,
+            isPluginModeEnabled: () => pluginMode,
+            setPluginModeLocked,
+            registerPluginRoutes,
+            unregisterPluginRoutes,
+            navigatePluginRoute,
+            loadPluginRoutes,
+        };
 
         const reloadRoute = routeForReload(currentRoutePath());
         go(reloadRoute ? reloadRoute.path : "", false);

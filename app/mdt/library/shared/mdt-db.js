@@ -139,6 +139,22 @@ async function mdtGetChapters(bookId) {
     });
 }
 
+async function mdtGetBookChapters(bookId) {
+    const book = await mdtGetBook(bookId);
+    if (!book) return [];
+    if (!book.sourcePath && !book.fileHandle) return mdtGetChapters(bookId);
+
+    const file = await localFileAccess.read(book);
+    const parsed = parseMDTText(await file.text(), book.sourceFileName);
+    return parsed.chapters.map((chapter, index) => ({
+        ...chapter,
+        id: `linked_${bookId}_${index}`,
+        bookId,
+        index,
+        read: !!book.lastReadAt && book.lastReadChapterIndex === index,
+    }));
+}
+
 async function mdtGetChapter(chapterId) {
     const db = await mdtOpenDB();
     return new Promise((resolve, reject) => {
@@ -261,7 +277,7 @@ function countWords(text) {
     return cjk + latin;
 }
 
-async function mdtCreateBook(parsed, sourceFileName) {
+async function mdtCreateBook(parsed, sourceFileName, sourceReference = null) {
     const bookId =
         "book_" +
         Date.now().toString(36) +
@@ -274,6 +290,9 @@ async function mdtCreateBook(parsed, sourceFileName) {
         description: parsed.description || "Chưa cập nhật",
         characters: parsed.characters || [],
         sourceFileName: sourceFileName || "",
+        sourcePath: sourceReference?.path || "",
+        // Browser picker returns `fileHandle`; retain `handle` for legacy callers.
+        fileHandle: sourceReference?.fileHandle || sourceReference?.handle || null,
         createdAt: now,
         updatedAt: now,
         lastReadAt: 0,
@@ -283,7 +302,7 @@ async function mdtCreateBook(parsed, sourceFileName) {
     };
 
     await mdtSaveBook(book);
-    await mdtSaveChaptersBatch(bookId, parsed.chapters);
+    if (!sourceReference) await mdtSaveChaptersBatch(bookId, parsed.chapters);
     return book;
 }
 

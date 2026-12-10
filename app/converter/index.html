@@ -16,37 +16,7 @@
         <script defer src="parser/asciiBox.js"></script>
         <link rel="modulepreload" href="parser/epubChapterPipeline.js" />
         <link rel="modulepreload" href="parser/epubAssetDecisionDialog.js" />
-        <script>
-            (function () {
-                var SCRIPT_MAP = {
-                    v1: "model/desktop/converter.js",
-                    v2: "model/desktop/converter-v2.js",
-                    v3: "model/mobile/converter-mobile.js",
-                    v4: "model/mobile/converter-v2-mobile.js",
-                };
-                var saved = null;
-                try {
-                    saved = localStorage.getItem("converterVersion");
-                } catch (e) {}
-                if (!saved || !SCRIPT_MAP[saved]) {
-                    var coarse =
-                        window.matchMedia &&
-                        window.matchMedia("(pointer: coarse)").matches;
-                    var small = Math.min(screen.width, screen.height) < 480;
-                    saved = coarse || small ? "v3" : "v1";
-                    try {
-                        localStorage.setItem("converterVersion", saved);
-                    } catch (e) {}
-                }
-                window.__converterVersion = saved;
-                window.__converterScriptMap = SCRIPT_MAP;
-
-                var link = document.createElement("link");
-                link.rel = "modulepreload";
-                link.href = SCRIPT_MAP[saved];
-                document.head.appendChild(link);
-            })();
-        </script>
+        <script src="./mapped.script.js"></script>
 
         <style>
             * {
@@ -402,59 +372,7 @@
         </main>
 
         <script defer src="../../libs/i18n/i18n.js"></script>
-        <script>
-            (function () {
-                var SCRIPT_MAP = window.__converterScriptMap;
-                var version = window.__converterVersion || "v1";
-
-                function loadScript(v) {
-                    var old = document.getElementById("converter-script");
-                    if (old) old.remove();
-
-                    var script = document.createElement("script");
-                    script.id = "converter-script";
-                    script.type = "module";
-                    script.src = SCRIPT_MAP[v];
-                    document.body.appendChild(script);
-                }
-
-                var radios = document.querySelectorAll('input[name="ver"]');
-                for (var i = 0; i < radios.length; i++) {
-                    radios[i].checked = radios[i].value === version;
-                    radios[i].addEventListener("change", function () {
-                        if (!this.checked) return;
-                        try {
-                            localStorage.setItem(
-                                "converterVersion",
-                                this.value,
-                            );
-                        } catch (e) {}
-                        location.reload();
-                    });
-                }
-
-                var fileInput = document.getElementById("file");
-                var fileNameEl = document.getElementById("file-name");
-                if (fileInput && fileNameEl) {
-                    fileInput.addEventListener("change", function () {
-                        fileNameEl.textContent = fileInput.files[0]
-                            ? fileInput.files[0].name
-                            : "";
-                    });
-                }
-
-                window.switchVersion = function (v) {
-                    if (SCRIPT_MAP[v]) {
-                        try {
-                            localStorage.setItem("converterVersion", v);
-                        } catch (e) {}
-                        location.reload();
-                    }
-                };
-
-                loadScript(version);
-            })();
-        </script>
+        <script src="./version.script.js"></script>
         <script>
             (function () {
                 var backBtn = document.getElementById("back-btn");

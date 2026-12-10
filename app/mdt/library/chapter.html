@@ -272,20 +272,10 @@
 
         <script src="../../../libs/i18n/i18n.js"></script>
         <script src="../../../libs/theme/theme.js"></script>
-        <script src="shared/mdt-parser.js"></script>
-        <script src="shared/mdt-db.js"></script>
-        <script src="chapter.js"></script>
-        <script>
-            let uiVisible = false;
-            document.addEventListener("click", function (e) {
-                if (window.innerWidth > 600) return;
-                uiVisible = !uiVisible;
-                if (uiVisible) {
-                    document.body.classList.add("ui-visible");
-                } else {
-                    document.body.classList.remove("ui-visible");
-                }
-            });
-        </script>
+        <script src="../../../libs/capacitor/native-bridge.js"></script>
+        <script src="../../../libs/local-files.js"></script>
+        <script src="./shared/mdt-parser.js"></script>
+        <script src="./shared/mdt-db.js"></script>
+        <script src="./chapter.js"></script>
     </body>
 </html>

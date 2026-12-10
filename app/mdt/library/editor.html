@@ -767,13 +767,22 @@
                         <h3 data-i18n="mdt.editor.toc.title">
                             Danh sách chương
                         </h3>
-                        <button
-                            id="add-chapter-btn"
-                            class="btn btn-primary"
-                            data-i18n="mdt.editor.toc.add"
+                        <div
+                            style="
+                                display: flex;
+                                align-items: center;
+                                gap: 8px;
+                                flex-wrap: wrap;
+                            "
                         >
-                            ➕ Thêm chương
-                        </button>
+                            <button
+                                id="add-chapter-btn"
+                                class="btn btn-primary"
+                                data-i18n="mdt.editor.toc.add"
+                            >
+                                ➕ Thêm chương
+                            </button>
+                        </div>
                     </div>
                     <div id="chapter-list"></div>
                 </div>
@@ -998,58 +1007,13 @@
         </noscript>
 
         <script src="../../../libs/capacitor/native-bridge.js"></script>
+        <script src="../../../libs/local-files.js"></script>
         <script src="../../../libs/i18n/i18n.js"></script>
         <script src="../../../libs/epub/jszip.min.js"></script>
         <script src="../../../libs/theme/theme.js"></script>
-        <script src="shared/mdt-parser.js"></script>
-        <script src="shared/mdt-db.js"></script>
-        <script src="editor.js"></script>
-        <script>
-            (function () {
-                var overlay = document.getElementById("epub-tools-overlay");
-                var openBtn = document.getElementById("epub-tools-btn");
-                if (!overlay || !openBtn) return;
-
-                function openOverlay() {
-                    overlay.classList.add("show");
-                }
-
-                function closeOverlay() {
-                    overlay.classList.remove("show");
-                }
-
-                openBtn.addEventListener("click", openOverlay);
-
-                var closeBtn = document.getElementById("epub-tools-close");
-                if (closeBtn) closeBtn.addEventListener("click", closeOverlay);
-
-                overlay.addEventListener("click", function (e) {
-                    if (e.target === overlay) closeOverlay();
-                });
-
-                document.addEventListener("keydown", function (e) {
-                    if (e.key === "Escape") closeOverlay();
-                });
-
-                var cards = overlay.querySelectorAll("[data-goto]");
-                for (var i = 0; i < cards.length; i++) {
-                    cards[i].addEventListener("click", function () {
-                        window.location.href = this.getAttribute("data-goto");
-                    });
-                }
-            })();
-        </script>
-        <script>
-            let uiVisible = false;
-            document.addEventListener("click", function (e) {
-                if (window.innerWidth > 600) return;
-                uiVisible = !uiVisible;
-                if (uiVisible) {
-                    document.body.classList.add("ui-visible");
-                } else {
-                    document.body.classList.remove("ui-visible");
-                }
-            });
-        </script>
+        <script src="./shared/mdt-parser.js"></script>
+        <script src="./shared/mdt-db.js"></script>
+        <script src="./editor.js"></script>
+        <script src="./epub_creation_btn.js"></script>
     </body>
 </html>
