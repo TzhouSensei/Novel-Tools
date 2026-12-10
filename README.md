@@ -9,6 +9,8 @@ Novel Tools is designed to work completely offline while providing a modern work
 
 # 🔌 Plugins
 
+**WARNING:** This tool is newly developed and may contain bugs or unexpected issues. Use it at your own risk. If you encounter any errors or problems, please report them by submitting an issue.
+
 This project employs a plugin architecture where major components are organized as modular plugins under the `plugins/` directory. Each plugin corresponds to a specific application module and can be managed independently.
 
 ## Core Plugins
