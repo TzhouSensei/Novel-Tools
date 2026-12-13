@@ -8,7 +8,7 @@ export function register(api) {
             path: "home",
             title: "Hello World",
             desc: "A minimal example plugin page.",
-            frame: "plugins/custom/hello_world/index.html",
+            frame: "addons/custom/hello_world/index.html",
             nav: "plugin/hello_world"
         }
     ]);

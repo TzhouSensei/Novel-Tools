@@ -2,14 +2,14 @@ const fs = require('fs');
 const path = require('path');
 
 exports.default = async function (context) {
-    const sourcePluginsDir = path.join(context.packager.projectDir, 'plugins');
+    const sourcePluginsDir = path.join(context.packager.projectDir, 'addons');
     if (!fs.existsSync(sourcePluginsDir)) return;
 
     const resourcesDir = context.electronPlatformName === 'darwin'
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
         : path.join(context.appOutDir, 'resources');
 
-    const targetPluginsDir = path.join(resourcesDir, 'plugins');
+    const targetPluginsDir = path.join(resourcesDir, 'addons');
 
     function copyEmptyDirs(src, dest) {
         if (!fs.existsSync(dest)) {

@@ -76,7 +76,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-    const pluginRoot = path.join(app.getPath("userData"), "plugins");
+    const pluginRoot = path.join(app.getPath("userData"), "addons");
     registerSpaFileProtocol(__dirname, pluginRoot);
     ipcMain.handle("books:pick", async (_event, extension) => {
         const allowedExtensions = {

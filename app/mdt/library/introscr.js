@@ -1,5 +1,5 @@
-import { createOverrideable } from "../../../plugins/override/override.js";
-import { pluginBridge } from "../../../plugins/override/override.bridge.js";
+import { createOverrideable } from "../../../addons/override/override.js";
+import { pluginBridge } from "../../../addons/override/override.bridge.js";
 
 window.addEventListener("DOMContentLoaded", () => {
     const introContainer = document.getElementById("chuy");

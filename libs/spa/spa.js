@@ -489,7 +489,7 @@
         if (!/^[a-z0-9_]+$/.test(pluginId) || !Array.isArray(installedFiles)) {
             throw new TypeError("Invalid plugin route source.");
         }
-        const routeFile = `plugins/routes/${pluginId}/route.js`;
+        const routeFile = `addons/routes/${pluginId}/route.js`;
         if (!installedFiles.includes(routeFile)) return [];
         try {
             const module = await import(`../../${routeFile}`);
@@ -662,7 +662,7 @@
             const path = `plugin/${pluginId}/${slug}`;
             const frame = typeof route.frame === "string" ? route.frame : "";
             if (
-                !frame.startsWith("plugins/") ||
+                !frame.startsWith("addons/") ||
                 !/\.html?$/i.test(frame) ||
                 frame.includes("\\") ||
                 frame

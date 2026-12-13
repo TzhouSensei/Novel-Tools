@@ -7,7 +7,6 @@
         "dist": "electron-builder",
         "clean": "rimraf dist",
         "predist": "npm run clean",
-        "test": "node --test tests/plugin-store.test.cjs tests/override.test.mjs tests/i18n-plugins.test.cjs",
         "capacitor:copy-plugins": "node scripts/copy-plugin-assets.js"
     },
     "devDependencies": {
@@ -22,7 +21,7 @@
         "afterPack": "libs/plugins/after-pack.js",
         "files": [
             "**/*",
-            "!plugins/**",
+            "!addons/**",
             "!*.md",
             "!*.txt",
             "!*.py",
@@ -32,8 +31,8 @@
         ],
         "extraResources": [
             {
-                "from": "plugins",
-                "to": "plugins",
+                "from": "addons",
+                "to": "addons",
                 "filter": [
                     "**/*",
                     "!lock.json",

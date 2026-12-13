@@ -31,7 +31,7 @@ function resolveFileTarget(
     requestUrl,
     shell,
     appRoot = path.dirname(shell),
-    pluginRoot = path.join(appRoot, "plugins"),
+    pluginRoot = path.join(appRoot, "addons"),
 ) {
     let pathname;
     try {
@@ -42,10 +42,10 @@ function resolveFileTarget(
     if (/^\/[A-Za-z]:/.test(pathname)) pathname = pathname.slice(1);
 
     let target = path.normalize(pathname);
-    const appPluginRoot = path.resolve(appRoot, "plugins");
+    const appPluginRoot = path.resolve(appRoot, "addons");
     const packagedPluginRoot =
         process.resourcesPath && appRoot.includes("app.asar")
-            ? path.resolve(process.resourcesPath, "plugins")
+            ? path.resolve(process.resourcesPath, "addons")
             : null;
 
     const pluginRelative = path.relative(appPluginRoot, target);

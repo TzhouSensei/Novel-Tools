@@ -55,57 +55,62 @@ document.addEventListener("DOMContentLoaded", async () => {
     const localeBase = new URL("./locale/", scriptUrl);
 
     try {
-        const directoryResponse = await fetch(localeBase);
-        if (!directoryResponse.ok) throw new Error(`HTTP ${directoryResponse.status}`);
+        let localeFiles = []; // Đổi const thành let
 
-        const directoryHTML = await directoryResponse.text();
-        const directoryDocument = new DOMParser().parseFromString(directoryHTML, "text/html");
-        const localeFiles = Array.from(directoryDocument.querySelectorAll("a[href]"))
-            .map((link) => {
-                try {
-                    const fileUrl = new URL(link.getAttribute("href"), localeBase);
-                    const fileName = decodeURIComponent(fileUrl.pathname.split("/").pop() || "");
-                    if (
-                        fileUrl.origin !== localeBase.origin ||
-                        !fileUrl.pathname.startsWith(localeBase.pathname) ||
-                        !/^[a-z0-9-]+\.json$/i.test(fileName) ||
-                        fileName.toLowerCase() === "index.json"
-                    ) return null;
-                    return fileName.slice(0, -5).toLowerCase();
-                } catch (error) {
-                    return null;
-                }
-            })
-            .filter((code, index, all) => code && all.indexOf(code) === index);
+        // Chỉ thử quét thư mục khi không chạy trên Android/iOS native (vì WebView không trả về directory listing)
+        try {
+            const directoryResponse = await fetch(localeBase);
+            if (directoryResponse.ok) {
+                const directoryHTML = await directoryResponse.text();
+                const directoryDocument = new DOMParser().parseFromString(directoryHTML, "text/html");
+                localeFiles = Array.from(directoryDocument.querySelectorAll("a[href]"))
+                    .map((link) => {
+                        try {
+                            const fileUrl = new URL(link.getAttribute("href"), localeBase);
+                            const fileName = decodeURIComponent(fileUrl.pathname.split("/").pop() || "");
+                            if (
+                                fileUrl.origin !== localeBase.origin ||
+                                !fileUrl.pathname.startsWith(localeBase.pathname) ||
+                                !/^[a-z0-9-]+\.json$/i.test(fileName) ||
+                                fileName.toLowerCase() === "index.json"
+                            ) return null;
+                            return fileName.slice(0, -5).toLowerCase();
+                        } catch (error) {
+                            return null;
+                        }
+                    })
+                    .filter((code, index, all) => code && all.indexOf(code) === index);
+            }
+        } catch (_) {
+            // Bỏ qua lỗi fetch thư mục trên Capacitor Android để chuyển sang fallback
+        }
 
         if (!localeFiles.length) {
-        // Fallback: try to use available locale files from known names
-        // This handles cases where directory listing fails but files exist
-        const fallbackLocaleCodes = ["vi-vn", "en-us", "zh-cn", "ja-jp", "ko-kr", "th-th", "fr-fr", "de-de", "es-es", "ru-ru", "tr-tr", "id-id", "nl-nl", "hi-in", "la"];
-        // Check each fallback code by attempting to fetch and validate its metadata
-        const validFallbackLocales = [];
-        for (const code of fallbackLocaleCodes) {
-            try {
-                const response = await fetch(new URL(`${encodeURIComponent(code)}.json`, localeBase));
-                if (!response.ok) continue;
-                const payload = await response.json();
-                const declaration = Array.isArray(payload)
-                    ? payload.find((item) => item && typeof item === "object" && "lang_code" in item)
-                    : payload;
-                if (declaration && declaration.lang_code && declaration.lang_display_name) {
-                    validFallbackLocales.push(code);
+            const fallbackLocaleCodes = ["vi-vn", "en-us", "zh-cn", "ja-jp", "ko-kr", "th-th", "fr-fr", "de-de", "es-es", "ru-ru", "tr-tr", "id-id", "nl-nl", "hi-in", "la"];
+            const validFallbackLocales = [];
+            for (const code of fallbackLocaleCodes) {
+                try {
+                    const response = await fetch(new URL(`${encodeURIComponent(code)}.json`, localeBase));
+                    if (!response.ok) continue;
+                    const payload = await response.json();
+                    const declaration = Array.isArray(payload)
+                        ? payload.find((item) => item && typeof item === "object" && "lang_code" in item)
+                        : payload;
+                    if (declaration && declaration.lang_code && declaration.lang_display_name) {
+                        validFallbackLocales.push(code);
+                    }
+                } catch {
+                    // Bỏ qua nếu không tồn tại file ngôn ngữ này
                 }
-            } catch {
-                // Skip this code, try next
+            }
+            if (validFallbackLocales.length > 0) {
+                console.warn("Using fallback locale list since directory listing failed.");
+                localeFiles = validFallbackLocales; // Giữ nguyên mảng chuỗi (string[]) để khớp với dòng 111
+            } else {
+                throw new Error("Không tìm thấy tệp locale trong thư mục locale.");
             }
         }
-        if (validFallbackLocales.length > 0) {
-            console.warn("Using fallback locale list since directory listing failed.");
-            localeFiles = validFallbackLocales.map((code) => ({ code, file: `${code}.json` }));
-        } else {
-            throw new Error("Không tìm thấy tệp locale trong thư mục locale.");
-        }
-    }
+
 
         const metadata = await Promise.all(
             localeFiles.map(async (code) => {
@@ -130,7 +135,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         );
 
         // Detect plugin-only locale overrides separately; they do not become selectable base languages.
-        const pluginLocaleBase = new URL("../../plugins/i18n/locale/", scriptUrl);
+        const pluginLocaleBase = new URL("../../addons/i18n/locale/", scriptUrl);
         const pluginLocales = await discoverLocaleMetadata(pluginLocaleBase);
         window.PluginI18nLocales = pluginLocales;
 

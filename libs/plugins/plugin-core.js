@@ -204,10 +204,10 @@
                 ) {
                     raise(
                         "INVALID_METADATA",
-                        `"${field}" must be a safe plugin-relative path or a path under plugins/.`,
+                        `"${field}" must be a safe plugin-relative path or a path under addons/.`,
                     );
                 }
-                const normalizedEntry = entry.startsWith("plugins/")
+                const normalizedEntry = entry.startsWith("addons/")
                     ? normalizeArchivePath(entry)
                     : relativeEntry;
                 if (!/\.(?:mjs|js)$/i.test(normalizedEntry)) {
@@ -239,7 +239,7 @@
                 ) {
                     raise("INVALID_METADATA", '"ui" must be a safe plugin-relative HTML path.');
                 }
-                const normalizedUi = ui.startsWith("plugins/")
+                const normalizedUi = ui.startsWith("addons/")
                     ? normalizeArchivePath(ui)
                     : relativeUi;
                 if (!/\.html?$/i.test(normalizedUi)) {
@@ -254,7 +254,7 @@
                 if (
                     route !== routePath &&
                     route !== `../../${routePath}` &&
-                    route !== `plugins/${routePath}`
+                    route !== `addons/${routePath}`
                 ) {
                     raise(
                         "INVALID_METADATA",
@@ -273,7 +273,7 @@
                 if (
                     i18n !== i18nPath &&
                     i18n !== `../../${i18nPath}` &&
-                    i18n !== `plugins/${i18nPath}`
+                    i18n !== `addons/${i18nPath}`
                 ) {
                     raise(
                         "INVALID_METADATA",
@@ -298,7 +298,7 @@
         function isOwnedTarget(target, id) {
             const parts = target.split("/");
             return (
-                parts[0] === "plugins" &&
+                parts[0] === "addons" &&
                 ((parts[1] === "custom" &&
                     (parts[2] === id || parts[3] === id)) ||
                     (parts[1] === "i18n" && parts[2] === id) ||
@@ -310,10 +310,10 @@
 
         function mapArchiveTarget(sourcePath, id, appFolders) {
             const parts = sourcePath.split("/");
-            if (parts[0] !== "plugins" || parts.length < 2) {
+            if (parts[0] !== "addons" || parts.length < 2) {
                 raise(
                     "INVALID_ARCHIVE",
-                    `Plugin files must be inside plugins/: ${sourcePath}`,
+                    `Plugin files must be inside addons/: ${sourcePath}`,
                 );
             }
 
@@ -321,16 +321,16 @@
             const remaining = parts.slice(2);
             if (folder === "i18n") {
                 if (remaining[0] === "locale") remaining.shift();
-                if (remaining.length === 0) return `plugins/i18n/${id}/locale`;
-                return `plugins/i18n/${id}/locale/${remaining.join("/")}`;
+                if (remaining.length === 0) return `addons/i18n/${id}/locale`;
+                return `addons/i18n/${id}/locale/${remaining.join("/")}`;
             }
             if (folder === "routes" || folder === "override") {
-                return `plugins/${folder}/${id}${remaining.length ? `/${remaining.join("/")}` : ""}`;
+                return `addons/${folder}/${id}${remaining.length ? `/${remaining.join("/")}` : ""}`;
             }
             if (!reservedFolders.has(folder) && appFolders.has(folder)) {
-                return `plugins/${folder}/${id}${remaining.length ? `/${remaining.join("/")}` : ""}`;
+                return `addons/${folder}/${id}${remaining.length ? `/${remaining.join("/")}` : ""}`;
             }
-            return `plugins/custom/${folder}/${id}${remaining.length ? `/${remaining.join("/")}` : ""}`;
+            return `addons/custom/${folder}/${id}${remaining.length ? `/${remaining.join("/")}` : ""}`;
         }
 
         function byteLength(value) {
@@ -392,7 +392,7 @@
             const customMetadata = archiveEntries.filter(
                 ({ entry, sourcePath }) =>
                     !entry.dir &&
-                    /^(?:plugins\/)?custom\/[a-z0-9_]+\/(?:META|manifest)\.json$/i.test(
+                    /^(?:addons\/)?custom\/[a-z0-9_]+\/(?:META|manifest)\.json$/i.test(
                         sourcePath,
                     ),
             );
@@ -412,7 +412,7 @@
                 : "";
             if (
                 metadataPrefix &&
-                !/^(?:plugins\/)?custom\/[a-z0-9_]+$/.test(metadataPrefix)
+                !/^(?:addons\/)?custom\/[a-z0-9_]+$/.test(metadataPrefix)
             ) {
                 raise("INVALID_METADATA", "Plugin metadata must be inside custom/<id>/.");
             }
@@ -470,59 +470,59 @@
             function mapSourceTarget(sourcePath, entry) {
                 if (sourcePath === metadataSourcePath) {
                     if (metadataPrefix) {
-                        return `plugins/${metadataSourcePath}`;
+                        return `addons/${metadataSourcePath}`;
                     }
-                    return `plugins/custom/${metadata.id_plugin}/${sourcePath}`;
+                    return `addons/custom/${metadata.id_plugin}/${sourcePath}`;
                 }
-                if (/^(?:plugins\/)?custom\/[a-z0-9_]+\/(?:META|manifest)\.json$/i.test(sourcePath)) {
-                    return `plugins/${sourcePath.replace(/^plugins\//, "")}`;
+                if (/^(?:addons\/)?custom\/[a-z0-9_]+\/(?:META|manifest)\.json$/i.test(sourcePath)) {
+                    return `addons/${sourcePath.replace(/^addons\//, "")}`;
                 }
                 if (
                     sourcePath === `info/${metadata.id_plugin}.json` ||
-                    sourcePath === `plugins/info/${metadata.id_plugin}.json`
+                    sourcePath === `addons/info/${metadata.id_plugin}.json`
                 ) {
                     return null;
                 }
                 if (
                     entry.dir &&
-                    ["custom", "info", "routes", "i18n", "plugins", "plugins/custom", "plugins/info", "plugins/routes", "plugins/i18n"].includes(sourcePath)
+                    ["custom", "info", "routes", "i18n", "addons", "addons/custom", "addons/info", "addons/routes", "addons/i18n"].includes(sourcePath)
                 ) {
                     return null;
                 }
                 if (sourcePath === "route.js") {
-                    return `plugins/routes/${metadata.id_plugin}/route.js`;
+                    return `addons/routes/${metadata.id_plugin}/route.js`;
                 }
                 if (
                     sourcePath === `custom/${metadata.id_plugin}` ||
-                    sourcePath === `plugins/custom/${metadata.id_plugin}`
+                    sourcePath === `addons/custom/${metadata.id_plugin}`
                 ) {
-                    return `plugins/custom/${metadata.id_plugin}`;
+                    return `addons/custom/${metadata.id_plugin}`;
                 }
                 const distributedPrefix = `custom/${metadata.id_plugin}/`;
-                const pluginDistributedPrefix = `plugins/${distributedPrefix}`;
+                const pluginDistributedPrefix = `addons/${distributedPrefix}`;
                 if (sourcePath.startsWith(distributedPrefix)) {
-                    return `plugins/${sourcePath}`;
+                    return `addons/${sourcePath}`;
                 }
                 if (sourcePath.startsWith(pluginDistributedPrefix)) {
                     return sourcePath;
                 }
                 for (const folder of ["routes", "i18n"]) {
                     const prefix = `${folder}/${metadata.id_plugin}/`;
-                    const pluginPrefix = `plugins/${prefix}`;
-                    if (sourcePath.startsWith(prefix)) return `plugins/${sourcePath}`;
+                    const pluginPrefix = `addons/${prefix}`;
+                    if (sourcePath.startsWith(prefix)) return `addons/${sourcePath}`;
                     if (sourcePath.startsWith(pluginPrefix)) return sourcePath;
                 }
                 if (
                     sourcePath === `routes/${metadata.id_plugin}` ||
                     sourcePath === `i18n/${metadata.id_plugin}` ||
-                    sourcePath === `plugins/routes/${metadata.id_plugin}` ||
-                    sourcePath === `plugins/i18n/${metadata.id_plugin}`
+                    sourcePath === `addons/routes/${metadata.id_plugin}` ||
+                    sourcePath === `addons/i18n/${metadata.id_plugin}`
                 ) {
-                    return sourcePath.startsWith("plugins/")
+                    return sourcePath.startsWith("addons/")
                         ? sourcePath
-                        : `plugins/${sourcePath}`;
+                        : `addons/${sourcePath}`;
                 }
-                if (!sourcePath.startsWith("plugins/")) {
+                if (!sourcePath.startsWith("addons/")) {
                     const firstSegment = sourcePath.split("/")[0];
                     if (["custom", "info", "routes", "i18n"].includes(firstSegment)) {
                         raise(
@@ -531,7 +531,7 @@
                         );
                     }
                 }
-                if (sourcePath.startsWith("plugins/")) {
+                if (sourcePath.startsWith("addons/")) {
                     const parts = sourcePath.split("/");
                     if (
                         parts[1] === "i18n" &&
@@ -552,7 +552,7 @@
                         `Distributed plugin directory must include "${metadata.id_plugin}": ${sourcePath}`,
                     );
                 }
-                return `plugins/custom/${metadata.id_plugin}/${sourcePath}`;
+                return `addons/custom/${metadata.id_plugin}/${sourcePath}`;
             }
 
             for (const { entry, sourcePath } of archiveEntries) {
@@ -560,8 +560,8 @@
                     raise("INVALID_PATH", `Symbolic links are not allowed: ${sourcePath}`);
                 }
 
-                if (sourcePath === "plugins" && !entry.dir) {
-                    raise("INVALID_ARCHIVE", 'The "plugins" root must be a directory.');
+                if (sourcePath === "addons" && !entry.dir) {
+                    raise("INVALID_ARCHIVE", 'The "addons" root must be a directory.');
                 }
                 const target = mapSourceTarget(sourcePath, entry);
                 if (!target) continue;
@@ -592,7 +592,7 @@
                     );
                 }
                 if (
-                    normalizedTarget.startsWith(`plugins/i18n/${metadata.id_plugin}/`) &&
+                    normalizedTarget.startsWith(`addons/i18n/${metadata.id_plugin}/`) &&
                     !entry.dir &&
                     !/\.json$/i.test(sourcePath)
                 ) {
@@ -607,7 +607,7 @@
 
             for (const file of files) {
                 let current = file.target.slice(0, file.target.lastIndexOf("/"));
-                while (current && current !== "plugins") {
+                while (current && current !== "addons") {
                     if (isOwnedTarget(current, metadata.id_plugin)) {
                         directories.add(current);
                     }
@@ -618,7 +618,7 @@
 
             function targetForMetadataPath(value) {
                 if (!value) return null;
-                if (value.startsWith("plugins/")) {
+                if (value.startsWith("addons/")) {
                     return sourceTargets[value] || value;
                 }
                 const relative = value.replace(/^\.\//, "");
@@ -646,7 +646,7 @@
 
             const route = files.find(
                 (file) =>
-                    file.target === `plugins/routes/${metadata.id_plugin}/route.js`,
+                    file.target === `addons/routes/${metadata.id_plugin}/route.js`,
             );
             if (metadata.route && !route) {
                 raise("INVALID_ENTRY", `Plugin route file is not present: ${metadata.route}`);
@@ -654,7 +654,7 @@
             const locales = files
                 .filter(
                     (file) =>
-                        file.target.startsWith(`plugins/i18n/${metadata.id_plugin}/locale/`) &&
+                        file.target.startsWith(`addons/i18n/${metadata.id_plugin}/locale/`) &&
                         /\.json$/i.test(file.target) &&
                         !/language_template\.json$/i.test(file.target),
                 )
@@ -679,7 +679,7 @@
                 ...new Set(
                     files
                         .map((file) => file.sourcePath)
-                        .filter((name) => name.startsWith("plugins/"))
+                        .filter((name) => name.startsWith("addons/"))
                         .map((name) => name.split("/")[1])
                         .filter(
                             (name) =>
@@ -693,7 +693,7 @@
                 ? overrideEntryTarget.slice(
                       0,
                       overrideEntryTarget.lastIndexOf("/"),
-                  ).slice("plugins/".length)
+                  ).slice("addons/".length)
                 : "";
 
             return {

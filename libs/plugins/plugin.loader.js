@@ -4,7 +4,8 @@
     const activePlugins = new Map();
     let pluginModeEnabled = false;
     let startupPromise = null;
-    let browserPluginStore = false;
+    let webPluginStore = false;
+    let lockCheckError = null;
     const stateLabels = {
         INSTALLED: "Installed",
         DISABLED: "Disabled",
@@ -12,6 +13,7 @@
         LOADING: "Loading",
         LOADED: "Loaded",
         ACTIVE: "Active",
+        NETWORK_UNAVAILABLE: "Network unavailable",
         ERROR: "Error",
         INCOMPATIBLE: "Incompatible",
     };
@@ -32,9 +34,12 @@
         "mdt/reader",
     ]);
     const MAX_NETWORK_RESPONSE_BYTES = 128 * 1024;
+    const NETWORK_TIMEOUT_MS = 8000;
+    const NETWORK_RETRY_DELAYS_MS = [500, 1500];
+    const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
     function pluginUrl(target) {
-        if (typeof target !== "string" || !target.startsWith("plugins/")) {
+        if (typeof target !== "string" || !target.startsWith("addons/")) {
             throw new Error("Plugin target is invalid.");
         }
         return new URL(target, location.href).href;
@@ -126,7 +131,10 @@
         if (!response.body || typeof response.body.getReader !== "function") {
             const body = await response.text();
             if (new TextEncoder().encode(body).byteLength > MAX_NETWORK_RESPONSE_BYTES) {
-                throw new RangeError("Plugin network response exceeds the 128 KB limit.");
+                throw Object.assign(
+                    new RangeError("Plugin network response exceeds the 128 KB limit."),
+                    { code: "PAYLOAD_TOO_LARGE" },
+                );
             }
             return body;
         }
@@ -139,7 +147,10 @@
             totalBytes += chunk.value.byteLength;
             if (totalBytes > MAX_NETWORK_RESPONSE_BYTES) {
                 await reader.cancel();
-                throw new RangeError("Plugin network response exceeds the 128 KB limit.");
+                throw Object.assign(
+                    new RangeError("Plugin network response exceeds the 128 KB limit."),
+                    { code: "PAYLOAD_TOO_LARGE" },
+                );
             }
             chunks.push(chunk.value);
         }
@@ -152,20 +163,152 @@
         return new TextDecoder().decode(bytes);
     }
 
-    async function fetchForPlugin(request) {
-        const response = await window.fetch(request.url, request.options);
-        const headers = {};
-        for (const name of ["content-type", "etag", "last-modified"]) {
-            const value = response.headers.get(name);
-            if (value) headers[name] = value;
+    function networkError(code, message, details = {}) {
+        return Object.assign(new Error(message), { code, ...details });
+    }
+
+    function retryDelay(attempt, deadline, signal) {
+        const delay = NETWORK_RETRY_DELAYS_MS[attempt] + Math.floor(Math.random() * 250);
+        return new Promise((resolve, reject) => {
+            let timer;
+            const finish = () => {
+                if (signal) signal.removeEventListener("abort", abort);
+                resolve();
+            };
+            const abort = () => {
+                clearTimeout(timer);
+                if (signal) signal.removeEventListener("abort", abort);
+                reject(
+                    networkError(
+                        "NETWORK_ERROR",
+                        "Plugin network request was aborted.",
+                        { retryable: false },
+                    ),
+                );
+            };
+            if (signal && signal.aborted) {
+                abort();
+                return;
+            }
+            if (signal) signal.addEventListener("abort", abort, { once: true });
+            timer = setTimeout(
+                finish,
+                Math.min(delay, Math.max(0, deadline - Date.now())),
+            );
+        });
+    }
+
+    async function fetchForPlugin(request, signal) {
+        const method = request.options.method || "GET";
+        const canRetry = method === "GET" || method === "HEAD";
+        const deadline = Date.now() + NETWORK_TIMEOUT_MS;
+        let retries = 0;
+        let attempts = 0;
+        while (true) {
+            if (Date.now() >= deadline) {
+                throw networkError(
+                    "NETWORK_ERROR",
+                    `Plugin network request timed out after ${NETWORK_TIMEOUT_MS} ms.`,
+                    { attempts, retryable: true },
+                );
+            }
+            if (signal && signal.aborted) {
+                throw networkError("NETWORK_ERROR", "Plugin network request was aborted.", {
+                    attempts,
+                    retryable: false,
+                });
+            }
+            attempts++;
+            const controller = new AbortController();
+            let timedOut = false;
+            const abortRequest = () => controller.abort();
+            if (signal) signal.addEventListener("abort", abortRequest, { once: true });
+            const attemptTimeout = Math.min(
+                NETWORK_TIMEOUT_MS / (NETWORK_RETRY_DELAYS_MS.length + 1),
+                deadline - Date.now(),
+            );
+            const timeout = setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+            }, attemptTimeout);
+            try {
+                const response = await window.fetch(request.url, {
+                    ...request.options,
+                    signal: controller.signal,
+                });
+                if (
+                    canRetry &&
+                    RETRYABLE_HTTP_STATUSES.has(response.status) &&
+                    retries < NETWORK_RETRY_DELAYS_MS.length
+                ) {
+                    if (response.body && typeof response.body.cancel === "function") {
+                        await response.body.cancel();
+                    }
+                    await retryDelay(retries++, deadline, signal);
+                    continue;
+                }
+                if (!response.ok) {
+                    throw networkError(
+                        "HTTP_ERROR",
+                        `Plugin network request failed (HTTP ${response.status}).`,
+                        {
+                            status: response.status,
+                            statusText: response.statusText,
+                            attempts,
+                            retryable: RETRYABLE_HTTP_STATUSES.has(response.status),
+                        },
+                    );
+                }
+                const headers = {};
+                for (const name of ["content-type", "etag", "last-modified"]) {
+                    const value = response.headers.get(name);
+                    if (value) headers[name] = value;
+                }
+                return {
+                    ok: response.ok,
+                    status: response.status,
+                    statusText: response.statusText,
+                    headers,
+                    body: await readBoundedResponse(response),
+                };
+            } catch (error) {
+                if (error && error.code === "PAYLOAD_TOO_LARGE") throw error;
+                if (error && error.code === "HTTP_ERROR") throw error;
+                const offline =
+                    typeof navigator !== "undefined" && navigator.onLine === false;
+                const code =
+                    (error && error.name === "AbortError") || offline
+                        ? "NETWORK_ERROR"
+                        : error && error.name === "TypeError"
+                          ? "CORS_OR_BLOCKED_ERROR"
+                          : "NETWORK_ERROR";
+                const retryable = !signal?.aborted;
+                if (
+                    canRetry &&
+                    retryable &&
+                    retries < NETWORK_RETRY_DELAYS_MS.length &&
+                    Date.now() < deadline
+                ) {
+                    await retryDelay(retries++, deadline, signal);
+                    continue;
+                }
+                throw networkError(
+                    code,
+                    timedOut
+                        ? `Plugin network request timed out within ${NETWORK_TIMEOUT_MS} ms.`
+                        : code === "CORS_OR_BLOCKED_ERROR"
+                          ? "Plugin network request was blocked by CORS or a network failure."
+                          : String(error && error.message || "Plugin network request failed."),
+                    {
+                        attempts,
+                        retryable,
+                    },
+                );
+            } finally {
+                clearTimeout(timeout);
+                if (signal) signal.removeEventListener("abort", abortRequest);
+            }
         }
-        return {
-            ok: response.ok,
-            status: response.status,
-            statusText: response.statusText,
-            headers,
-            body: await readBoundedResponse(response),
-        };
     }
 
     function createCapabilityBridge(record) {
@@ -204,7 +347,16 @@
                         window.t(`plugin.${record.id_plugin}.${key}`, fallback),
                     );
                 },
-                "network.fetch": fetchForPlugin,
+                "network.fetch": async (request, signal) => {
+                    const response = await fetchForPlugin(request, signal);
+                    const active = activePlugins.get(record.id_plugin);
+                    if (active && active.networkError) {
+                        active.networkError = null;
+                        await setRuntimeState(record.id_plugin, "LOADED");
+                        await refresh();
+                    }
+                    return response;
+                },
                 "storage.read": (pluginId, args) =>
                     window.api.plugins.readData(pluginId, args.key),
                 "storage.write": (pluginId, args) =>
@@ -317,12 +469,16 @@
         return active.failurePromise;
     }
 
-    async function setRuntimeState(id, state) {
-        if (state !== "LOADING" && state !== "LOADED") {
+    async function setRuntimeState(id, state, message = "") {
+        if (
+            state !== "LOADING" &&
+            state !== "LOADED" &&
+            state !== "NETWORK_UNAVAILABLE"
+        ) {
             throw new TypeError(`Unsupported transient plugin state: ${state}`);
         }
         // Plugin stores keep these lifecycle states in memory; only configuration and ERROR are persisted.
-        return window.api.plugins.setState(id, state, "");
+        return window.api.plugins.setState(id, state, message);
     }
 
     async function activate(record) {
@@ -352,6 +508,7 @@
             failing: false,
             failurePromise: null,
             runtimeError: null,
+            networkError: null,
         };
         activePlugins.set(record.id_plugin, active);
         active.promise = (async () => {
@@ -373,7 +530,28 @@
                         version: record.version,
                         description: record.desc,
                     },
-                    onRequest: (request) => active.bridge.invoke(request),
+                    onRequest: (request) =>
+                        active.bridge.invoke(
+                            { method: request.method, args: request.args },
+                            { signal: request.signal },
+                        ),
+                    onNetworkUnavailable: (error) => {
+                        active.networkError = error;
+                        if (!active.initializing && !active.failing) {
+                            setRuntimeState(
+                                record.id_plugin,
+                                "NETWORK_UNAVAILABLE",
+                                error.message,
+                            )
+                                .then(refresh)
+                                .catch((stateError) =>
+                                    console.error(
+                                        `[plugin:${record.id_plugin}] Unable to save network state:`,
+                                        stateError,
+                                    ),
+                                );
+                        }
+                    },
                     onError: (error) => {
                         active.runtimeError = error;
                         if (!active.initializing && !active.failing) {
@@ -388,7 +566,7 @@
                     },
                 });
                 await active.sandbox.start();
-                const routeFile = `plugins/routes/${record.id_plugin}/route.js`;
+                const routeFile = `addons/routes/${record.id_plugin}/route.js`;
                 if ((record.installedFiles || []).includes(routeFile)) {
                     await authorizeHostCapability(record, "routes.register");
                     if (typeof window.spaTool?.loadPluginRoutes !== "function") {
@@ -413,7 +591,11 @@
                     );
                     throw active.runtimeError;
                 }
-                await setRuntimeState(record.id_plugin, "LOADED");
+                await setRuntimeState(
+                    record.id_plugin,
+                    active.networkError ? "NETWORK_UNAVAILABLE" : "LOADED",
+                    active.networkError ? active.networkError.message : "",
+                );
                 active.initializing = false;
                 if (active.runtimeError) {
                     await handleRuntimeFailure(
@@ -707,6 +889,11 @@
     }
 
     async function initialize() {
+        const isCapacitorNative = !!(
+            window.Capacitor &&
+            typeof window.Capacitor.isNativePlatform === "function" &&
+            window.Capacitor.isNativePlatform()
+        );
         if (
             !window.PluginPermissionManager ||
             !window.PluginCapabilityBridge ||
@@ -716,16 +903,6 @@
             return;
         }
         if (!window.api || !window.api.plugins) {
-            if (
-                window.Capacitor &&
-                typeof window.Capacitor.isNativePlatform === "function" &&
-                window.Capacitor.isNativePlatform()
-            ) {
-                if (window.spaTool?.setPluginModeLocked) {
-                    window.spaTool.setPluginModeLocked(true);
-                }
-                return;
-            }
             if (!window.PluginWebStore || !window.PluginCore || !window.JSZip) {
                 if (window.spaTool?.setPluginModeLocked) {
                     window.spaTool.setPluginModeLocked(true);
@@ -735,10 +912,15 @@
             }
             window.api = window.api || {};
             window.api.plugins = window.PluginWebStore.create();
-            browserPluginStore = true;
+            webPluginStore = true;
         }
         try {
-            const locked = await window.PluginWebStore.isLockFilePresent();
+            const lockFileBase = new URL("./", document.baseURI).href;
+            const locked = await window.PluginWebStore.isLockFilePresent(
+                window.fetch.bind(window),
+                lockFileBase,
+            );
+            lockCheckError = null;
             if (window.spaTool?.setPluginModeLocked) {
                 window.spaTool.setPluginModeLocked(locked);
             }
@@ -747,16 +929,43 @@
             if (window.spaTool?.setPluginModeLocked) {
                 window.spaTool.setPluginModeLocked(true);
             }
-            console.error("[plugins] Unable to check the plugin mode lock file.", error);
-            if (window.spaTool) window.spaTool.toast(error.message);
+            const message = `Unable to verify addons/lock.json: ${
+                error && error.message ? error.message : String(error)
+            }`;
+            const lockError = Object.assign(new Error(message), {
+                code: "PLUGIN_LOCK_CHECK_FAILED",
+                causeCode: String(error && error.code || ""),
+            });
+            lockCheckError = {
+                code: lockError.code,
+                causeCode: lockError.causeCode,
+                message,
+                retryLabel: "Retry",
+                retry: initialize,
+            };
+            console.error("[plugins] Plugin mode lock-file verification failed.", lockError);
+            if (window.spaTool) window.spaTool.toast(message);
+            if (typeof window.dispatchEvent === "function") {
+                window.dispatchEvent(
+                    new CustomEvent("plugin-lock-check-error", {
+                        detail: {
+                            ...lockCheckError,
+                        },
+                    }),
+                );
+            }
             return;
         }
         const folderButton = document.querySelector("#plugin-zone .plugin-folder");
+        const canSelectPluginDirectory = () =>
+            webPluginStore &&
+            typeof window.api.plugins.selectDirectory === "function" &&
+            (isCapacitorNative
+                ? typeof window.Capacitor?.Plugins?.PluginDirectory
+                      ?.pickDirectory === "function"
+                : typeof window.showDirectoryPicker === "function");
         if (folderButton) {
-            folderButton.hidden =
-                !browserPluginStore ||
-                typeof window.api.plugins.selectDirectory !== "function" ||
-                typeof window.showDirectoryPicker !== "function";
+            folderButton.hidden = !canSelectPluginDirectory();
         }
         pluginModeEnabled = !!(
             window.spaTool &&
@@ -799,10 +1008,7 @@
                 "#plugin-zone .plugin-folder",
             );
             if (folderPicker) {
-                folderPicker.hidden =
-                    !browserPluginStore ||
-                    typeof window.api.plugins.selectDirectory !== "function" ||
-                    typeof window.showDirectoryPicker !== "function";
+                folderPicker.hidden = !canSelectPluginDirectory();
             }
             refresh().catch((error) =>
                 console.error("[plugins] Unable to refresh plugin cards:", error),
@@ -828,6 +1034,12 @@
         }
     }
 
+    window.PluginLoader = Object.freeze({
+        retryLockCheck: initialize,
+        get lockError() {
+            return lockCheckError;
+        },
+    });
     if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", initialize, { once: true });
     } else {

@@ -265,7 +265,7 @@
             return manager.authorize(capability);
         }
 
-        async function invoke(request) {
+        async function invoke(request, { signal } = {}) {
             if (!active) {
                 fail("BRIDGE_CLOSED", "Capability Bridge is closed.");
             }
@@ -369,7 +369,7 @@
             }
             if (method === "network.fetch") {
                 const requestArgs = validateNetworkRequest(args, resolvedBaseUrl);
-                return actions[method](requestArgs);
+                return actions[method](requestArgs, signal);
             }
             if (method === "storage.read") {
                 if (!hasOnlyKeys(args, ["key"])) {

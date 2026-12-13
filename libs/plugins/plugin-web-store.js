@@ -19,6 +19,27 @@
         "infoeditor",
         "mdt",
     ]);
+    const ADDON_STORAGE_DIRECTORIES = [
+        "configuration",
+        ...APP_FOLDERS,
+        "custom",
+        "i18n",
+        "info",
+        "override",
+        "parser",
+        "routes",
+    ];
+    const BUNDLED_ADDON_ASSETS = [
+        "custom/hello_world/META.json",
+        "custom/hello_world/app.js",
+        "custom/hello_world/index.html",
+        "i18n/hello_world/locale/en.json",
+        "i18n/hello_world/locale/vi.json",
+        "i18n/i18n.js",
+        "override/override.bridge.js",
+        "override/override.js",
+        "routes/hello_world/route.js",
+    ];
 
     function parseVersion(value) {
         if (typeof value !== "string") return null;
@@ -193,8 +214,25 @@
             (globalThis.window && globalThis.window.showDirectoryPicker
                 ? globalThis.window.showDirectoryPicker.bind(globalThis.window)
                 : null);
+        const nativeDirectory =
+            options.nativeDirectory ||
+            (globalThis.window &&
+                globalThis.window.Capacitor &&
+                globalThis.window.Capacitor.Plugins &&
+                globalThis.window.Capacitor.Plugins.PluginDirectory) ||
+            null;
+        const fileSharer =
+            options.fileSharer ||
+            (globalThis.window &&
+                globalThis.window.Capacitor &&
+                globalThis.window.Capacitor.Plugins &&
+                globalThis.window.Capacitor.Plugins.FileSharer) ||
+            null;
         const fetcher = options.fetch || globalThis.fetch;
         let selectedDirectory = options.rootHandle || null;
+        let selectedNativeDirectory = null;
+        let nativeDirectoryLoaded = false;
+        let nativeStructureInitialized = false;
         const runtimeStates = new Map();
         let queue = Promise.resolve();
 
@@ -207,7 +245,7 @@
         function openDirectoryDatabase() {
             if (!indexedDB) {
                 return Promise.reject(
-                    new Error("IndexedDB is unavailable for saving the plugins folder permission."),
+                    new Error("IndexedDB is unavailable for saving the addons folder permission."),
                 );
             }
             return new Promise((resolve, reject) => {
@@ -267,6 +305,153 @@
             });
         }
 
+        function nativePath(parent, name) {
+            if (
+                typeof name !== "string" ||
+                !name ||
+                name === "." ||
+                name === ".." ||
+                /[\\/\0]/.test(name)
+            ) {
+                throw new TypeError("Invalid plugin storage path.");
+            }
+            return parent ? `${parent}/${name}` : name;
+        }
+
+        function nativeMissing(path) {
+            const error = new Error(`Plugin storage entry does not exist: ${path}`);
+            error.name = "NotFoundError";
+            return error;
+        }
+
+        function base64ToBytes(value) {
+            const binary = globalThis.atob(value || "");
+            const bytes = new Uint8Array(binary.length);
+            for (let index = 0; index < binary.length; index++) {
+                bytes[index] = binary.charCodeAt(index);
+            }
+            return bytes;
+        }
+
+        function bytesToBase64(bytes) {
+            let binary = "";
+            for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+                binary += String.fromCharCode.apply(
+                    null,
+                    bytes.subarray(offset, offset + 0x8000),
+                );
+            }
+            return globalThis.btoa(binary);
+        }
+
+        function nativeFileHandle(path, name) {
+            return {
+                name: name,
+                kind: "file",
+                async getFile() {
+                    const result = await nativeDirectory.readFile({ path: path });
+                    return new Blob([base64ToBytes(result.data)]);
+                },
+                async createWritable() {
+                    let contents = new Uint8Array();
+                    let closed = false;
+                    return {
+                        async write(value) {
+                            if (typeof value === "string") {
+                                contents = new TextEncoder().encode(value);
+                            } else if (value instanceof Blob) {
+                                contents = new Uint8Array(await value.arrayBuffer());
+                            } else if (value instanceof ArrayBuffer) {
+                                contents = new Uint8Array(value);
+                            } else if (ArrayBuffer.isView(value)) {
+                                contents = new Uint8Array(
+                                    value.buffer,
+                                    value.byteOffset,
+                                    value.byteLength,
+                                );
+                            } else {
+                                throw new TypeError("Unsupported plugin file data.");
+                            }
+                        },
+                        async close() {
+                            if (closed) return;
+                            await nativeDirectory.writeFile({
+                                path: path,
+                                data: bytesToBase64(contents),
+                            });
+                            closed = true;
+                        },
+                        async abort() {
+                            contents = new Uint8Array();
+                            closed = true;
+                        },
+                    };
+                },
+            };
+        }
+
+        function nativeDirectoryHandle(path, name = "") {
+            return {
+                name: name,
+                kind: "directory",
+                async getDirectoryHandle(childName, options = {}) {
+                    const childPath = nativePath(path, childName);
+                    if (options.create) {
+                        await nativeDirectory.mkdir({ path: childPath });
+                    } else {
+                        const stat = await nativeDirectory.stat({ path: childPath });
+                        if (!stat.exists) throw nativeMissing(childPath);
+                        if (stat.kind !== "directory") {
+                            throw new TypeError(`Not a directory: ${childPath}`);
+                        }
+                    }
+                    return nativeDirectoryHandle(childPath, childName);
+                },
+                async getFileHandle(childName, options = {}) {
+                    const childPath = nativePath(path, childName);
+                    const stat = await nativeDirectory.stat({ path: childPath });
+                    if (!stat.exists && !options.create) {
+                        throw nativeMissing(childPath);
+                    }
+                    if (stat.exists && stat.kind !== "file") {
+                        throw new TypeError(`Not a file: ${childPath}`);
+                    }
+                    return nativeFileHandle(childPath, childName);
+                },
+                async *values() {
+                    const result = await nativeDirectory.listDirectory({ path: path });
+                    for (const entry of result.entries || []) {
+                        const childPath = nativePath(path, entry.name);
+                        yield entry.kind === "directory"
+                            ? nativeDirectoryHandle(childPath, entry.name)
+                            : nativeFileHandle(childPath, entry.name);
+                    }
+                },
+                async removeEntry(childName) {
+                    await nativeDirectory.deleteEntry({
+                        path: nativePath(path, childName),
+                    });
+                },
+            };
+        }
+
+        async function getSavedNativeDirectory() {
+            if (
+                !nativeDirectory ||
+                typeof nativeDirectory.getSelectedDirectory !== "function"
+            ) {
+                return null;
+            }
+            if (!nativeDirectoryLoaded) {
+                selectedNativeDirectory =
+                    await nativeDirectory.getSelectedDirectory();
+                nativeDirectoryLoaded = true;
+            }
+            return selectedNativeDirectory && selectedNativeDirectory.uri
+                ? selectedNativeDirectory
+                : null;
+        }
+
         async function getOpfsRoot() {
             if (!navigatorObject?.storage?.getDirectory) {
                 throw new Error("This browser does not support OPFS plugin storage.");
@@ -278,6 +463,17 @@
             if (selectedDirectory) {
                 return { root: selectedDirectory, prefix: [] };
             }
+            if (await getSavedNativeDirectory()) {
+                const context = {
+                    root: nativeDirectoryHandle(""),
+                    prefix: ["addons"],
+                };
+                if (!nativeStructureInitialized) {
+                    await initializeAddonStructure(context);
+                    nativeStructureInitialized = true;
+                }
+                return context;
+            }
             const savedDirectory = await readSavedDirectory();
             if (savedDirectory) {
                 const permission = await savedDirectory.queryPermission({
@@ -285,7 +481,7 @@
                 });
                 if (permission !== "granted") {
                     const error = new Error(
-                        'Access to the selected "plugins" folder must be re-granted using "Choose Plugin Folder".',
+                        'Access to the selected "addons" folder must be re-granted using "Choose Plugin Folder".',
                     );
                     error.code = "PLUGIN_FOLDER_PERMISSION_REQUIRED";
                     throw error;
@@ -293,7 +489,7 @@
                 selectedDirectory = savedDirectory;
                 return { root: savedDirectory, prefix: [] };
             }
-            return { root: await getOpfsRoot(), prefix: ["plugins"] };
+            return { root: await getOpfsRoot(), prefix: ["addons"] };
         }
 
         async function getDataRoot() {
@@ -308,12 +504,69 @@
             return current;
         }
 
+        async function initializeAddonStructure(context) {
+            await getDirectory(context.root, context.prefix, true);
+            for (const directory of ADDON_STORAGE_DIRECTORIES) {
+                await getDirectory(
+                    context.root,
+                    [...context.prefix, directory],
+                    true,
+                );
+            }
+            await seedBundledAddonAssets(context);
+        }
+
+        async function seedBundledAddonAssets(context) {
+            if (typeof fetcher !== "function") {
+                throw new Error("Unable to load the bundled plugin assets.");
+            }
+            const baseUrl =
+                options.baseUrl ||
+                documentObject?.baseURI ||
+                globalThis.location?.href;
+            if (!baseUrl) {
+                throw new Error("Unable to resolve the bundled plugin asset URL.");
+            }
+            for (const relativePath of BUNDLED_ADDON_ASSETS) {
+                if (await hasRelativeFile(context, relativePath)) continue;
+                let response;
+                try {
+                    response = await fetcher(
+                        new URL(`./addons/${relativePath}`, baseUrl).href,
+                        { cache: "no-store" },
+                    );
+                } catch (error) {
+                    throw new Error(
+                        `Unable to load bundled plugin asset "${relativePath}": ${error.message}`,
+                    );
+                }
+                if (!response || !response.ok) {
+                    throw new Error(
+                        `Unable to load bundled plugin asset "${relativePath}" (HTTP ${response ? response.status : "unknown"}).`,
+                    );
+                }
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                if (bytes.byteLength > core.LIMITS.MAX_FILE_BYTES) {
+                    throw new Error(
+                        `Bundled plugin asset exceeds the file size limit: ${relativePath}`,
+                    );
+                }
+                try {
+                    await writeRelative(context, relativePath, bytes);
+                } catch (error) {
+                    throw new Error(
+                        `Unable to copy bundled plugin asset "${relativePath}" into plugin storage: ${error.message}`,
+                    );
+                }
+            }
+        }
+
         function pluginParts(target) {
             const normalized = core.normalizeArchivePath(target);
-            if (!normalized.startsWith("plugins/")) {
-                throw new Error(`Plugin path is outside plugins/: ${target}`);
+            if (!normalized.startsWith("addons/")) {
+                throw new Error(`Plugin path is outside addons/: ${target}`);
             }
-            return normalized.slice("plugins/".length).split("/");
+            return normalized.slice("addons/".length).split("/");
         }
 
         async function fileHandleFor(context, relativePath, create = false) {
@@ -486,7 +739,7 @@
             const discovered = [];
             const modules = new Set(["custom"]);
 
-            async function scanPackage(moduleName, id, pluginDirectory, basePath = `plugins/${moduleName}/${id}`) {
+            async function scanPackage(moduleName, id, pluginDirectory, basePath = `addons/${moduleName}/${id}`) {
                 let metadataHandle;
                 try {
                     metadataHandle = await pluginDirectory.getFileHandle("META.json");
@@ -507,7 +760,7 @@
                 let expandedBytes = 0;
                 const entryTarget = (value) => {
                     if (!value) return null;
-                    if (value.startsWith("plugins/")) return value;
+                    if (value.startsWith("addons/")) return value;
                     return core.normalizeArchivePath(`${basePath}/${value.replace(/^\.\//, "")}`);
                 };
                 async function walk(directory, relative) {
@@ -554,9 +807,9 @@
                     if (!metadata.permissions.includes("routes")) {
                         throw new Error(`Plugin "${id}" provides route.js but does not request routes permission.`);
                     }
-                    routeTarget = `plugins/routes/${id}/route.js`;
+                    routeTarget = `addons/routes/${id}/route.js`;
                     files.push(routeTarget);
-                    directories.push(`plugins/routes/${id}`);
+                    directories.push(`addons/routes/${id}`);
                 } catch (error) {
                     if (!missing(error)) throw error;
                 }
@@ -579,11 +832,11 @@
                     if (!metadata.permissions.includes("i18n")) {
                         throw new Error(`Plugin "${id}" provides locale files but does not request i18n permission.`);
                     }
-                    directories.push(`plugins/i18n/${id}`, `plugins/i18n/${id}/locale`);
+                    directories.push(`addons/i18n/${id}`, `addons/i18n/${id}/locale`);
                     async function scanLocales(directory, relative = "") {
                         for await (const handle of directory.values()) {
                             const child = relative ? `${relative}/${handle.name}` : handle.name;
-                            const target = `plugins/i18n/${id}/locale/${child}`;
+                            const target = `addons/i18n/${id}/locale/${child}`;
                             if (handle.kind === "directory") {
                                 directories.push(target);
                                 await scanLocales(handle, child);
@@ -622,7 +875,7 @@
                     uiTarget,
                     overrideEntryTarget: overrideEntry,
                     overrideModuleDirectory: overrideEntry
-                        ? overrideEntry.slice("plugins/".length, overrideEntry.lastIndexOf("/"))
+                        ? overrideEntry.slice("addons/".length, overrideEntry.lastIndexOf("/"))
                         : "",
                     localeFiles: localeFiles.sort(),
                     moduleFolders: [],
@@ -652,7 +905,7 @@
                         candidates.push({
                             id: handle.name,
                             directory: handle,
-                            basePath: `plugins/${moduleName}/${handle.name}`,
+                            basePath: `addons/${moduleName}/${handle.name}`,
                         });
                     }
                     for (const candidate of candidates) {
@@ -791,6 +1044,69 @@
                 expectedId,
                 appFolders: options.appFolders || APP_FOLDERS,
             });
+        }
+
+        async function exportPluginToDownloads(record, contents) {
+            if (!nativeDirectory) return;
+            if (!fileSharer || typeof fileSharer.save !== "function") {
+                throw new Error(
+                    `Plugin "${record.id_plugin}" was installed, but Android file export is unavailable.`,
+                );
+            }
+            if (typeof nativeDirectory.getAndroidSdkInt !== "function") {
+                throw new Error(
+                    `Plugin "${record.id_plugin}" was installed, but Android storage compatibility could not be checked.`,
+                );
+            }
+            const files = new Map(
+                contents.map((file) => [file.relativePath, file.bytes]),
+            );
+            files.set(
+                `info/${record.id_plugin}.json`,
+                new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`),
+            );
+            let sdkInt;
+            try {
+                sdkInt = (await nativeDirectory.getAndroidSdkInt())?.sdkInt;
+            } catch (error) {
+                throw new Error(
+                    `Plugin "${record.id_plugin}" was installed, but Android storage compatibility could not be checked: ${error.message}`,
+                );
+            }
+            if (!Number.isInteger(sdkInt)) {
+                throw new Error(
+                    `Plugin "${record.id_plugin}" was installed, but Android storage compatibility could not be checked.`,
+                );
+            }
+            if (sdkInt < 29) {
+                throw new Error(
+                    `Plugin "${record.id_plugin}" was installed, but exporting its addons folder tree to Downloads requires Android 10 or later.`,
+                );
+            }
+            for (const [relativePath, bytes] of files) {
+                const parts = relativePath.split("/");
+                const filename = parts.pop();
+                try {
+                    const base64Data = bytesToBase64(bytes);
+                    const result = await fileSharer.save({
+                        filename,
+                        contentType: "application/octet-stream",
+                        base64Data:
+                            base64Data || "data:application/octet-stream;base64,",
+                        android: {
+                            saveDirectory: "downloads",
+                            relativePath: `Download/addons/${parts.join("/")}`,
+                        },
+                    });
+                    if (result && result.success === false) {
+                        throw new Error(result.error || "Android rejected the file.");
+                    }
+                } catch (error) {
+                    throw new Error(
+                        `Plugin "${record.id_plugin}" was installed, but exporting "${relativePath}" to Downloads/addons failed: ${error.message}`,
+                    );
+                }
+            }
         }
 
         async function applyArchive(plan, existing) {
@@ -942,6 +1258,9 @@
                 }
                 throw error;
             }
+            if (!existing) {
+                await exportPluginToDownloads(record, contents);
+            }
             return record;
         }
 
@@ -1036,14 +1355,27 @@
         }
 
         async function selectDirectory() {
+            if (
+                nativeDirectory &&
+                typeof nativeDirectory.pickDirectory === "function"
+            ) {
+                const directory = await nativeDirectory.pickDirectory();
+                if (!directory || !directory.uri) return false;
+                selectedDirectory = null;
+                selectedNativeDirectory = directory;
+                nativeDirectoryLoaded = true;
+                nativeStructureInitialized = false;
+                await getContext();
+                return true;
+            }
             if (typeof showDirectoryPicker !== "function") {
                 throw new Error(
                     "This browser cannot write to a selected folder. Plugin files will use OPFS storage.",
                 );
             }
             const handle = await showDirectoryPicker({ mode: "readwrite" });
-            if (String(handle.name).toLowerCase() !== "plugins") {
-                throw new Error('Choose the application "plugins" folder.');
+            if (String(handle.name).toLowerCase() !== "addons") {
+                throw new Error('Choose the application "addons" folder.');
             }
             if (typeof handle.queryPermission === "function") {
                 let permission = await handle.queryPermission({ mode: "readwrite" });
@@ -1056,7 +1388,7 @@
                     });
                 }
                 if (permission !== "granted") {
-                    throw new Error('Write permission for the "plugins" folder was denied.');
+                    throw new Error('Write permission for the "addons" folder was denied.');
                 }
             }
             selectedDirectory = handle;
@@ -1212,7 +1544,17 @@
         }
 
         async function setState(id, state, error = "") {
-            if (!["DISABLED", "LOADING", "LOADED", "ACTIVE", "ERROR", "INCOMPATIBLE"].includes(state)) {
+            if (
+                ![
+                    "DISABLED",
+                    "LOADING",
+                    "LOADED",
+                    "ACTIVE",
+                    "NETWORK_UNAVAILABLE",
+                    "ERROR",
+                    "INCOMPATIBLE",
+                ].includes(state)
+            ) {
                 throw new Error(`Invalid plugin state: ${state}`);
             }
             return serialize(async () => {
@@ -1225,7 +1567,12 @@
                     throw new Error(`Plugin "${id}" has not been approved for activation.`);
                 }
                 const message = String(error || "").slice(0, 2000);
-                if (state === "LOADING" || state === "ACTIVE" || state === "INCOMPATIBLE") {
+                if (
+                    state === "LOADING" ||
+                    state === "ACTIVE" ||
+                    state === "NETWORK_UNAVAILABLE" ||
+                    state === "INCOMPATIBLE"
+                ) {
                     runtimeStates.set(id, { state, error: message });
                     return { ...record, state, error: message };
                 }
@@ -1301,7 +1648,7 @@
             const context = await getContext();
             const record = await readRecord(id, context);
             if (record.manuallyPlaced) {
-                throw new Error(`Remove manually placed plugin "${id}" from the plugins folder instead.`);
+                throw new Error(`Remove manually placed plugin "${id}" from the addons folder instead.`);
             }
             if (record.enabled) throw new Error(`Disable plugin "${id}" before uninstalling it.`);
             const activeDependents = (await listRecords())
@@ -1332,7 +1679,7 @@
             const targets = [
                 ...new Set([
                     ...record.installedFiles,
-                    `plugins/info/${id}.json`,
+                    `addons/info/${id}.json`,
                 ]),
             ];
             const previous = new Map();
@@ -1563,13 +1910,13 @@
             throw new Error("The application lock-file reader is unavailable.");
         }
         const resolvedBase = baseUrl || globalThis.document?.baseURI;
-        const url = new URL("./plugins/lock.json", resolvedBase);
+        const url = new URL("./addons/lock.json", resolvedBase);
 
         try {
             const response = await fetcher(url.href, { cache: "no-store" });
             if (response.status === 404) return false;
             if (!response.ok) {
-                throw new Error(`Unable to check plugins/lock.json (HTTP ${response.status}).`);
+                throw new Error(`Unable to check addons/lock.json (HTTP ${response.status}).`);
             }
             const contentType = response.headers?.get("content-type") || "";
             const body = await response.text();

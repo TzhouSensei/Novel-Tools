@@ -20,10 +20,10 @@
         }
         if (
             typeof record.entryTarget !== "string" ||
-            !/^plugins\/(?:[^/]+\/)*[^/]+\.js$/i.test(record.entryTarget) ||
+            !/^addons\/(?:[^/]+\/)*[^/]+\.js$/i.test(record.entryTarget) ||
             record.entryTarget.split("/").some((part) => part === "." || part === "..")
         ) {
-            return "The sandbox runtime requires a JavaScript entry file under plugins/.";
+            return "The sandbox runtime requires a JavaScript entry file under addons/.";
         }
         if (record.overrideEntryTarget) {
             return "Legacy override modules cannot run in the sandbox.";
@@ -56,13 +56,56 @@
             });
         }
 
-        function call(method, args) {
+        function isTemporaryNetworkError(error) {
+            return !!(
+                error &&
+                (error.code === "NETWORK_ERROR" ||
+                    error.code === "CORS_OR_BLOCKED_ERROR" ||
+                    (error.code === "HTTP_ERROR" && error.retryable))
+            );
+        }
+
+        function reportNetworkUnavailable(error) {
+            send({
+                type: "network-unavailable",
+                error: {
+                    code: String(error && error.code || "NETWORK_ERROR"),
+                    message: String(error && error.message || error).slice(0, 1000),
+                },
+            });
+        }
+
+        function handlePluginError(error, type) {
+            if (isTemporaryNetworkError(error)) reportNetworkUnavailable(error);
+            else reportError(error, type);
+        }
+
+        function call(method, args, signal) {
             if (!active) {
                 return Promise.reject(new Error("Plugin runtime is stopped."));
             }
+            if (signal && signal.aborted) {
+                return Promise.reject(
+                    Object.assign(new Error("Plugin network request was aborted."), {
+                        name: "AbortError",
+                        code: "NETWORK_ERROR",
+                    }),
+                );
+            }
             return new Promise((resolve, reject) => {
                 const id = ++nextRequestId;
-                pending.set(id, { resolve, reject });
+                const abort = () => {
+                    if (!pending.delete(id)) return;
+                    send({ type: "cancel", id });
+                    reject(
+                        Object.assign(
+                            new Error("Plugin network request was aborted."),
+                            { name: "AbortError", code: "NETWORK_ERROR" },
+                        ),
+                    );
+                };
+                pending.set(id, { resolve, reject, signal, abort });
+                if (signal) signal.addEventListener("abort", abort, { once: true });
                 send({ type: "request", id, method, args });
             });
         }
@@ -107,7 +150,8 @@
                     });
                     if (active && !cancelled) await callback(...args);
                 } catch (error) {
-                    if (repeating) cancel();
+                    const temporaryNetworkError = isTemporaryNetworkError(error);
+                    if (repeating && !temporaryNetworkError) cancel();
                     if (
                         !error ||
                         ![
@@ -117,7 +161,10 @@
                             "CAPABILITY_UNAVAILABLE",
                         ].includes(error.code)
                     ) {
-                        reportError(error);
+                        handlePluginError(error);
+                    }
+                    if (repeating && temporaryNetworkError && active) {
+                        timer = setTimeout(fire, interval);
                     }
                     return;
                 }
@@ -190,13 +237,28 @@
                 call("routes.navigate", { routePath });
             api.t = (key, fallback) =>
                 call("i18n.translate", { key, fallback });
-            api.fetch = async (resource, options) =>
-                makeResponse(
-                    await call("network.fetch", {
-                        resource,
-                        options: options || {},
-                    }),
+            api.fetch = async (resource, options = {}) => {
+                const { signal, ...requestOptions } = options || {};
+                if (
+                    signal !== undefined &&
+                    (!signal ||
+                        typeof signal.addEventListener !== "function" ||
+                        typeof signal.removeEventListener !== "function" ||
+                        typeof signal.aborted !== "boolean")
+                ) {
+                    throw new TypeError("Plugin fetch signal is invalid.");
+                }
+                return makeResponse(
+                    await call(
+                        "network.fetch",
+                        {
+                            resource,
+                            options: requestOptions,
+                        },
+                        signal,
+                    ),
                 );
+            };
             api.storage = Object.freeze({
                 get(key) {
                     return call("storage.read", { key });
@@ -228,7 +290,11 @@
             }
             cleanupCallbacks.length = 0;
             callbacks.clear();
-            for (const request of pending.values()) {
+            for (const [id, request] of pending) {
+                if (request.signal) {
+                    request.signal.removeEventListener("abort", request.abort);
+                }
+                send({ type: "cancel", id });
                 request.reject(new Error("Plugin runtime is stopped."));
             }
             pending.clear();
@@ -262,7 +328,15 @@
                             "Sandbox plugin entry must set self.activate(api).",
                         );
                     }
-                    const cleanup = await activate(createApi());
+                    let cleanup;
+                    try {
+                        cleanup = await activate(createApi());
+                    } catch (error) {
+                        if (!isTemporaryNetworkError(error)) throw error;
+                        reportNetworkUnavailable(error);
+                        send({ type: "ready" });
+                        return;
+                    }
                     if (cleanup !== undefined) {
                         if (typeof cleanup !== "function") {
                             throw new TypeError(
@@ -281,12 +355,22 @@
                 const request = pending.get(message.id);
                 if (!request) return;
                 pending.delete(message.id);
+                if (request.signal) {
+                    request.signal.removeEventListener("abort", request.abort);
+                }
                 if (message.ok) request.resolve(message.result);
                 else {
                     const error = new Error(
                         String(message.error && message.error.message || "Host request failed."),
                     );
                     error.code = String(message.error && message.error.code || "");
+                    if (Number.isFinite(message.error && message.error.status)) {
+                        error.status = message.error.status;
+                    }
+                    error.retryable = message.error && message.error.retryable === true;
+                    if (Number.isFinite(message.error && message.error.attempts)) {
+                        error.attempts = message.error.attempts;
+                    }
                     request.reject(error);
                 }
                 return;
@@ -305,7 +389,7 @@
                         try {
                             await callback.listener();
                         } catch (error) {
-                            reportError(error);
+                            handlePluginError(error);
                         }
                     }
                 } catch (error) {
@@ -333,6 +417,11 @@
             reportError(event.error || event.message, "error");
         });
         self.addEventListener("unhandledrejection", (event) => {
+            if (isTemporaryNetworkError(event.reason)) {
+                if (typeof event.preventDefault === "function") event.preventDefault();
+                reportNetworkUnavailable(event.reason);
+                return;
+            }
             reportError(event.reason, "error");
         });
     }
@@ -395,6 +484,7 @@
         metadata = {},
         onRequest,
         onError = () => {},
+        onNetworkUnavailable = () => {},
     } = {}) {
         if (typeof pluginId !== "string" || !/^[a-z0-9_]+$/.test(pluginId)) {
             throw new TypeError("Sandbox plugin ID is invalid.");
@@ -424,17 +514,22 @@
         let fatalReported = false;
         let requestWindowStarted = 0;
         let requestCount = 0;
+        const requestControllers = new Map();
         const ready = new Promise((resolve, reject) => {
             readyResolve = resolve;
             readyReject = reject;
         });
 
         function safeError(value) {
-            return {
+            const error = {
                 code: String(value && value.code || "PLUGIN_RUNTIME_ERROR").slice(0, 80),
                 message: String(value && value.message || value || "Plugin runtime failed.")
                     .slice(0, 1000),
             };
+            if (Number.isFinite(value && value.status)) error.status = value.status;
+            if (value && value.retryable === true) error.retryable = true;
+            if (Number.isFinite(value && value.attempts)) error.attempts = value.attempts;
+            return error;
         }
 
         function postHostMessage(message) {
@@ -524,11 +619,14 @@
                 );
                 return;
             }
+            const controller = new AbortController();
+            requestControllers.set(message.id, controller);
             Promise.resolve()
                 .then(() =>
                     onRequest({
                         method: message.method,
                         args: message.args,
+                        signal: controller.signal,
                     }),
                 )
                 .then((result) => {
@@ -546,7 +644,8 @@
                     }
                     reply(message.id, true, JSON.parse(serialized));
                 })
-                .catch((error) => reply(message.id, false, null, error));
+                .catch((error) => reply(message.id, false, null, error))
+                .finally(() => requestControllers.delete(message.id));
         }
 
         function handleFrameMessage(event) {
@@ -564,6 +663,9 @@
             const message = packet.message;
             if (message.type === "request") {
                 handleRequest(message);
+            } else if (message.type === "cancel") {
+                const controller = requestControllers.get(message.id);
+                if (controller) controller.abort();
             } else if (message.type === "ready") {
                 clearTimeout(readyTimer);
                 readySucceeded = true;
@@ -588,6 +690,20 @@
                     onError(new Error(String(message.message || "Plugin callback failed.")));
                 } catch (error) {
                     console.error("[plugins] Sandbox error handler failed:", error);
+                }
+            } else if (message.type === "network-unavailable") {
+                const details = message.error || {};
+                const error = Object.assign(
+                    new Error(String(details.message || "Plugin network is unavailable.")),
+                    { code: String(details.code || "NETWORK_ERROR") },
+                );
+                try {
+                    onNetworkUnavailable(error);
+                } catch (handlerError) {
+                    console.error(
+                        "[plugins] Network status handler failed:",
+                        handlerError,
+                    );
                 }
             } else if (message.type === "stopped" && stopResolve) {
                 stopResolve();

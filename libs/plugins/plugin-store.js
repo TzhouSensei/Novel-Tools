@@ -87,16 +87,16 @@ function createPluginStore(options = {}) {
     const userDataRoot = path.resolve(
         options.userDataRoot || path.join(appRoot, "user-data"),
     );
-    const pluginRoot = path.join(userDataRoot, "plugins");
+    const pluginRoot = path.join(userDataRoot, "addons");
     const infoRoot = path.join(pluginRoot, "info");
     const packagedPluginRoot =
         process.resourcesPath && appRoot.includes("app.asar")
-            ? path.join(process.resourcesPath, "plugins")
+            ? path.join(process.resourcesPath, "addons")
             : null;
     const appPluginRoot =
         packagedPluginRoot && fs.existsSync(packagedPluginRoot)
             ? packagedPluginRoot
-            : path.join(appRoot, "plugins");
+            : path.join(appRoot, "addons");
     const appInfoRoot = path.join(appPluginRoot, "info");
     const runtimeStates = new Map();
     let operationQueue = Promise.resolve();
@@ -137,9 +137,9 @@ function createPluginStore(options = {}) {
             fail("UNSAFE_INSTALL_ROOT", "The plugin install directory is unsafe.");
         }
         await ensureSafeDirectory(pluginRoot, "info");
-        await fsp.mkdir(path.join(userDataRoot, "plugins"), { recursive: true });
+        await fsp.mkdir(path.join(userDataRoot, "addons"), { recursive: true });
         const userPluginsStat = await fsp.lstat(
-            path.join(userDataRoot, "plugins"),
+            path.join(userDataRoot, "addons"),
         );
         if (!userPluginsStat.isDirectory() || userPluginsStat.isSymbolicLink()) {
             fail("UNSAFE_INSTALL_ROOT", "The plugin data directory is unsafe.");
@@ -167,10 +167,10 @@ function createPluginStore(options = {}) {
 
     function installedPath(target) {
         const normalized = normalizeArchivePath(target);
-        if (!normalized.startsWith("plugins/")) {
-            fail("INVALID_PATH", `Plugin target is outside plugins/: ${target}`);
+        if (!normalized.startsWith("addons/")) {
+            fail("INVALID_PATH", `Plugin target is outside addons/: ${target}`);
         }
-        return resolveInside(pluginRoot, normalized.slice("plugins/".length));
+        return resolveInside(pluginRoot, normalized.slice("addons/".length));
     }
 
     async function lstatInstalledTarget(targetRel) {
@@ -194,7 +194,7 @@ function createPluginStore(options = {}) {
     }
 
     async function lstatAppTarget(targetRel) {
-        const baseRoot = targetRel.startsWith("plugins/")
+        const baseRoot = targetRel.startsWith("addons/")
             ? path.dirname(appPluginRoot)
             : appRoot;
         const absolute = resolveInside(baseRoot, targetRel);
@@ -223,7 +223,7 @@ function createPluginStore(options = {}) {
         const target = normalizeArchivePath(value);
         const parts = target.split("/");
         const owned =
-            parts[0] === "plugins" &&
+            parts[0] === "addons" &&
             ((parts[1] === "custom" &&
                 (parts[2] === id || parts[3] === id)) ||
                 (parts[1] === "i18n" && parts[2] === id) ||
@@ -340,7 +340,7 @@ function createPluginStore(options = {}) {
         const roots = [pluginRoot, appPluginRoot];
         const modules = new Set(["custom"]);
 
-        async function scanPackage(root, moduleName, id, directory, basePath = `plugins/${moduleName}/${id}`) {
+        async function scanPackage(root, moduleName, id, directory, basePath = `addons/${moduleName}/${id}`) {
             let metadataPath = path.join(directory, "META.json");
             const metadataStat = await lstatIfPresent(metadataPath);
             if (!metadataStat) {
@@ -366,7 +366,7 @@ function createPluginStore(options = {}) {
             let expandedBytes = 0;
             const entryTarget = (value) => {
                 if (!value) return null;
-                if (value.startsWith("plugins/")) return value;
+                if (value.startsWith("addons/")) return value;
                 return normalizeArchivePath(`${basePath}/${value.replace(/^\.\//, "")}`);
             };
             async function walk(current, relative) {
@@ -413,9 +413,9 @@ function createPluginStore(options = {}) {
                 if (!metadata.permissions.includes("routes")) {
                     fail("INVALID_METADATA", `Plugin "${id}" provides route.js but does not request routes permission.`);
                 }
-                routeTarget = `plugins/routes/${id}/route.js`;
+                routeTarget = `addons/routes/${id}/route.js`;
                 files.push(routeTarget);
-                directories.push(`plugins/routes/${id}`);
+                directories.push(`addons/routes/${id}`);
             }
             const localeFiles = [];
             const localeRoot = path.join(root, "i18n", id, "locale");
@@ -424,12 +424,12 @@ function createPluginStore(options = {}) {
                 if (!localeRootStat.isDirectory() || localeRootStat.isSymbolicLink()) {
                     fail("INVALID_PATH", `Unsafe locale directory for plugin "${id}".`);
                 }
-                directories.push(`plugins/i18n/${id}`, `plugins/i18n/${id}/locale`);
+                directories.push(`addons/i18n/${id}`, `addons/i18n/${id}/locale`);
                 async function scanLocales(current, relative = "") {
                     for (const entry of await fsp.readdir(current, { withFileTypes: true })) {
                         validatePathSegment(entry.name, entry.name);
                         const child = relative ? `${relative}/${entry.name}` : entry.name;
-                        const target = `plugins/i18n/${id}/locale/${child}`;
+                        const target = `addons/i18n/${id}/locale/${child}`;
                         const absolute = path.join(current, entry.name);
                         const stat = await fsp.lstat(absolute);
                         if (stat.isSymbolicLink()) {
@@ -478,7 +478,7 @@ function createPluginStore(options = {}) {
                 uiTarget,
                 overrideEntryTarget: overrideEntry,
                 overrideModuleDirectory: overrideEntry
-                    ? overrideEntry.slice(0, overrideEntry.lastIndexOf("/")).slice("plugins/".length)
+                    ? overrideEntry.slice(0, overrideEntry.lastIndexOf("/")).slice("addons/".length)
                     : "",
                 localeFiles: localeFiles.sort(),
                 moduleFolders: [],
@@ -509,7 +509,7 @@ function createPluginStore(options = {}) {
                         candidates.push({
                             id: entry.name,
                             directory: path.join(modulePath, entry.name),
-                            basePath: `plugins/${moduleName}/${entry.name}`,
+                            basePath: `addons/${moduleName}/${entry.name}`,
                         });
                     }
                     for (const candidate of candidates) {
@@ -775,7 +775,7 @@ function createPluginStore(options = {}) {
             for (const directory of plan.installedDirectories) {
                 await ensureSafeDirectory(
                     pluginRoot,
-                    directory.slice("plugins/".length),
+                    directory.slice("addons/".length),
                 );
             }
             for (const { target, stagedPath } of stagedFiles) {
@@ -837,7 +837,7 @@ function createPluginStore(options = {}) {
                 try {
                     await ensureSafeDirectory(
                         pluginRoot,
-                        targetRel.slice("plugins/".length),
+                        targetRel.slice("addons/".length),
                     );
                 } catch (rollbackError) {
                     rollbackErrors.push(rollbackError.message);
@@ -1070,7 +1070,15 @@ function createPluginStore(options = {}) {
 
     async function setState(id, state, error = "") {
         if (
-            !["DISABLED", "LOADING", "LOADED", "ACTIVE", "ERROR", "INCOMPATIBLE"].includes(
+            ![
+                "DISABLED",
+                "LOADING",
+                "LOADED",
+                "ACTIVE",
+                "NETWORK_UNAVAILABLE",
+                "ERROR",
+                "INCOMPATIBLE",
+            ].includes(
                 state,
             )
         ) {
@@ -1088,7 +1096,12 @@ function createPluginStore(options = {}) {
                 );
             }
             const message = String(error || "").slice(0, 2000);
-            if (state === "LOADING" || state === "ACTIVE" || state === "INCOMPATIBLE") {
+            if (
+                state === "LOADING" ||
+                state === "ACTIVE" ||
+                state === "NETWORK_UNAVAILABLE" ||
+                state === "INCOMPATIBLE"
+            ) {
                 runtimeStates.set(id, { state, error: message });
                 return { ...record, state, error: message };
             }
@@ -1161,7 +1174,7 @@ function createPluginStore(options = {}) {
             if (record.manuallyPlaced) {
                 fail(
                     "MANUAL_PLUGIN",
-                    `Remove the files for manually placed plugin "${id}" from the plugins folder instead.`,
+                    `Remove the files for manually placed plugin "${id}" from the addons folder instead.`,
                 );
             }
             if (record.enabled) {
@@ -1195,7 +1208,7 @@ function createPluginStore(options = {}) {
                 }
             }
             const metadata = metadataPath(id);
-            const dataPath = path.join(userDataRoot, "plugins", `${id}.json`);
+            const dataPath = path.join(userDataRoot, "addons", `${id}.json`);
             const dataStat = await lstatIfPresent(dataPath);
             if (dataStat) {
                 if (!dataStat.isFile() || dataStat.isSymbolicLink()) {
@@ -1247,7 +1260,7 @@ function createPluginStore(options = {}) {
                     try {
                         await ensureSafeDirectory(
                             pluginRoot,
-                            targetRel.slice("plugins/".length),
+                            targetRel.slice("addons/".length),
                         );
                     } catch (rollbackError) {
                         rollbackErrors.push(rollbackError.message);
@@ -1327,7 +1340,7 @@ function createPluginStore(options = {}) {
         const entryPath = installedStat
             ? installedPath(record.entryTarget)
             : resolveInside(
-                  record.entryTarget.startsWith("plugins/")
+                  record.entryTarget.startsWith("addons/")
                       ? path.dirname(appPluginRoot)
                       : appRoot,
                   record.entryTarget,
@@ -1345,7 +1358,7 @@ function createPluginStore(options = {}) {
             fail("INVALID_DATA_KEY", "Plugin data keys must be non-empty strings.");
         }
         await assertPermission(id, "storage");
-        const dataPath = path.join(userDataRoot, "plugins", `${id}.json`);
+        const dataPath = path.join(userDataRoot, "addons", `${id}.json`);
         const stat = await lstatIfPresent(dataPath);
         if (!stat) return null;
         if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 5 * 1024 * 1024) {
@@ -1372,7 +1385,7 @@ function createPluginStore(options = {}) {
         return serialize(async () => {
             await assertPermission(id, "storage");
             let serialized;
-            const dataFile = path.join(userDataRoot, "plugins", `${id}.json`);
+            const dataFile = path.join(userDataRoot, "addons", `${id}.json`);
             try {
                 const dataStat = await lstatIfPresent(dataFile);
                 if (dataStat && (!dataStat.isFile() || dataStat.isSymbolicLink())) {
@@ -1398,9 +1411,9 @@ function createPluginStore(options = {}) {
             if (Buffer.byteLength(serialized, "utf8") > 5 * 1024 * 1024) {
                 fail("PLUGIN_DATA_TOO_LARGE", "Plugin data exceeds the 5 MB limit.");
             }
-            await fsp.mkdir(path.join(userDataRoot, "plugins"), { recursive: true });
+            await fsp.mkdir(path.join(userDataRoot, "addons"), { recursive: true });
             const dataDirectory = await fsp.lstat(
-                path.join(userDataRoot, "plugins"),
+                path.join(userDataRoot, "addons"),
             );
             if (!dataDirectory.isDirectory() || dataDirectory.isSymbolicLink()) {
                 fail("UNSAFE_INSTALL_ROOT", "The plugin data directory is unsafe.");

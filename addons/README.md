@@ -21,33 +21,33 @@ The plugin system allows developers to extend the application's capabilities thr
 
 Plugins are stored in two locations:
 
-- **Built-in plugins**: Under `plugins/` directory (this folder)
-- **Installed plugins**: Under the application's user data directory (`app.getPath("userData")/plugins`)
+- **Built-in plugins**: Under `addons/` directory (this folder)
+- **Installed plugins**: Under the application's user data directory (`app.getPath("userData")/addons`)
 
 ## Plugin Architecture
 
 ### Plugin Modes
 
-- **Plugin Mode**: Can be disabled by creating an empty `plugins/lock.json` file
+- **Plugin Mode**: Can be disabled by creating an empty `addons/lock.json` file
 - **Installed Plugins**: ZIP archives that are validated, staged, and left disabled until the user enables them
-- **Built-in Plugins**: Directly loaded from the `plugins/` directory
+- **Built-in Plugins**: Directly loaded from the `addons/` directory
 
 ### Plugin Discovery
 
-The installer discovers application module folders under `app/` at install time. A matching top-level ZIP folder maps to `plugins/<module>/<plugin-id>/`.
+The installer discovers application module folders under `app/` at install time. A matching top-level ZIP folder maps to `addons/<module>/<plugin-id>/`.
 ### Plugin Discovery
 
-The installer discovers application module folders under `app/` at install time. A matching top-level ZIP folder maps to `plugins/<module>/<plugin-id>/`. 
+The installer discovers application module folders under `app/` at install time. A matching top-level ZIP folder maps to `addons/<module>/<plugin-id>/`. 
 
-The plugin manager discovers manually placed plugins only in `plugins/custom/<plugin-id>/`. Put a valid `META.json` or `manifest.json` in that directory. Metadata may use plugin-relative paths such as `./app.js` and `./index.html`; optional route and locale assets live in `plugins/routes/<plugin-id>/route.js` and `plugins/i18n/<plugin-id>/locale/`.
+The plugin manager discovers manually placed plugins only in `addons/custom/<plugin-id>/`. Put a valid `META.json` or `manifest.json` in that directory. Metadata may use plugin-relative paths such as `./app.js` and `./index.html`; optional route and locale assets live in `addons/routes/<plugin-id>/route.js` and `addons/i18n/<plugin-id>/locale/`.
 
-Manual discovery does not extract, move, or overwrite plugin files. It creates the plugin's normal metadata record, marks it as manually placed, and leaves it disabled until the user explicitly enables it and grants requested permissions. Electron scans the application plugin folder and its user plugin folder. In browsers, first choose the actual `plugins` directory with **Choose Plugin Folder**; discovery scans only that explicitly authorized directory.
+Manual discovery does not extract, move, or overwrite plugin files. It creates the plugin's normal metadata record, marks it as manually placed, and leaves it disabled until the user explicitly enables it and grants requested permissions. Electron scans the application addon folder and its user data addon folder. In browsers, first choose the actual `addons` directory with **Choose Plugin Folder**; discovery scans only that explicitly authorized directory. On Android, the system folder picker chooses the parent location; the first selection creates the standard `addons/` directory tree there and seeds the two override scripts plus the Hello World sample, including its route and locale files. The manager generates fresh sample metadata from `META.json`; the sample stays disabled until the user approves its permissions, after which it can be enabled and loaded. Plugin data is stored in that same tree. After a successful ZIP installation on Android 10+, the extracted plugin files and metadata are also copied into `Downloads/addons/`, preserving the same relative structure as the application's `addons/` tree. This requires the Android wrapper's `PluginDirectory.getAndroidSdkInt` bridge method. Android versions below 10 keep the installed copy but cannot create the public Downloads folder tree through FileSharer.
 
 A copied folder is not considered valid until its metadata, entry point, paths, file types, and size limits pass validation.
 
-The plugin manager discovers manually placed plugins only in `plugins/custom/<plugin-id>/`. Put a valid `META.json` or `manifest.json` in that directory. Metadata may use plugin-relative paths such as `./app.js` and `./index.html`; optional route and locale assets live in `plugins/routes/<plugin-id>/route.js` and `plugins/i18n/<plugin-id>/locale/`.
+The plugin manager discovers manually placed plugins only in `addons/custom/<plugin-id>/`. Put a valid `META.json` or `manifest.json` in that directory. Metadata may use plugin-relative paths such as `./app.js` and `./index.html`; optional route and locale assets live in `addons/routes/<plugin-id>/route.js` and `addons/i18n/<plugin-id>/locale/`.
 
-Manual discovery does not extract, move, or overwrite plugin files. It creates the plugin's normal metadata record, marks it as manually placed, and leaves it disabled until the user explicitly enables it and grants requested permissions. Electron scans the application plugin folder and its user plugin folder. In browsers, first choose the actual `plugins` directory with **Choose Plugin Folder**; discovery scans only that explicitly authorized directory. A copied folder is not considered valid until its metadata, entry point, paths, file types, and size limits pass validation.
+Manual discovery does not extract, move, or overwrite plugin files. It creates the plugin's normal metadata record, marks it as manually placed, and leaves it disabled until the user explicitly enables it and grants requested permissions. Electron scans the application addon folder and its user data addon folder. In browsers, first choose the actual `addons` directory with **Choose Plugin Folder**; discovery scans only that explicitly authorized directory. On Android, the system folder picker chooses the parent location and plugin data is stored in its `addons/` subfolder. A copied folder is not considered valid until its metadata, entry point, paths, file types, and size limits pass validation.
 
 ## Core Components
 
@@ -99,7 +99,7 @@ Plugin i18n system supports language overriding and deep merging of translations
     "desc": "An example plugin",
     "version": "1.0.0",
     "runtime": "sandbox-worker-v1",
-    "entry": "plugins/custom-feature/sample_plugin/app.js",
+    "entry": "addons/custom-feature/sample_plugin/app.js",
     "dependencies": {
         "base_plugin": "^1.0.0"
     },
@@ -148,13 +148,13 @@ The plugin directory structure maps directly to the application's module apps un
 
 ### Discovery Flow
 
-At install time, the plugin installer discovers application module folders under `app/`. A matching top-level ZIP folder maps to `plugins/<module>/<plugin-id>/`. The plugin manager then discovers manually placed plugins only in `plugins/custom/<plugin-id>/`. Valid metadata (`META.json` or `manifest.json`) is required for manual discovery.
+At install time, the plugin installer discovers application module folders under `app/`. A matching top-level ZIP folder maps to `addons/<module>/<plugin-id>/`. The plugin manager then discovers manually placed plugins only in `addons/custom/<plugin-id>/`. Valid metadata (`META.json` or `manifest.json`) is required for manual discovery.
 
 ### Built-in Plugin Layout
 
 Built-in plugins follow this standard layout:
 ```
-plugins/
+addons/
 ├── custom/<plugin-id>/             # META.json, app.js, index.html
 ├── info/<plugin-id>.json
 ├── routes/<plugin-id>/route.js     # optional route module
@@ -189,7 +189,7 @@ Missing keys fall back to the original language through deep merge.
 
 1. Use **Add Plugin** to select a ZIP file
 2. The installer validates the archive and metadata
-3. Files are staged under `plugins/<module>/<plugin-id>/`
+3. Files are staged under `addons/<module>/<plugin-id>/`
 4. Each plugin is left disabled until the user enables it
 
 ### Plugin Metadata (`META.json`)
@@ -233,7 +233,7 @@ plugin-flat.zip
 └── index.html
 ```
 
-Flat archives are installed under `plugins/custom/<plugin-id>/`. Distributed archives can provide the same files in their runtime locations:
+Flat archives are installed under `addons/custom/<plugin-id>/`. Distributed archives can provide the same files in their runtime locations:
 
 ```
 plugin-distributed.zip
@@ -251,7 +251,7 @@ plugin-distributed.zip
 ### Built-in Plugin Layout
 
 ```
-plugins/
+addons/
 ├── custom/<plugin-id>/             # META.json, app.js, index.html
 ├── info/<plugin-id>.json
 ├── routes/<plugin-id>/route.js     # optional
@@ -314,7 +314,7 @@ Plugin translations are deep-merged with original translations, ensuring missing
 ## Plugin Lifecycle
 
 1. **Discovery** - Plugin ZIP is validated and metadata extracted
-2. **Staging** - Files are placed in `plugins/<module>/<plugin-id>/`
+2. **Staging** - Files are placed in `addons/<module>/<plugin-id>/`
 3. **Activation** - User enables the plugin via UI
 4. **Loading** - Plugin's `self.activate(api)` is called
 5. **Deactivation** - Plugin is disabled, state preserved
@@ -332,7 +332,7 @@ node --test libs/plugins/plugin-core.test.cjs libs/plugins/plugin-permission-man
 
 ### Common Issues
 
-1. **Plugin Mode disabled**: Check if `plugins/lock.json` exists and remove it to enable
+1. **Plugin Mode disabled**: Check if `addons/lock.json` exists and remove it to enable
 2. **Plugin not loading**: Verify `META.json` has valid format and required fields
 3. **Runtime mismatch**: Ensure plugin's `runtime` matches the supported runtime (`sandbox-worker-v1`)
 4. **Permission denied**: Check that required permissions are declared in `META.json`
@@ -340,6 +340,6 @@ node --test libs/plugins/plugin-core.test.cjs libs/plugins/plugin-permission-man
 
 ### Lock File Management
 
-- **Create** `plugins/lock.json` (empty file) to disable Plugin Mode
-- **Remove** `plugins/lock.json` to enable Plugin Mode
+- **Create** `addons/lock.json` (empty file) to disable Plugin Mode
+- **Remove** `addons/lock.json` to enable Plugin Mode
 - This is useful for Capacitor builds and browser environments
