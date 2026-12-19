@@ -2,5 +2,6 @@
     "liveServer.settings.ignoreFiles": [
         "**/plugins/**/*.json",
         "**/user-data/plugins/**/*.json"
-    ]
+    ],
+    "search.useIgnoreFiles": false
 }
