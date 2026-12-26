@@ -294,9 +294,8 @@ async function openEpubFromComputer() {
 }
 
 async function handleImportEpub(e) {
-    const books = await importEpubFiles(e.target.files);
+    await importEpubFiles(e.target.files);
     e.target.value = "";
-    books.forEach((book) => saveShortcutToStorage(book));
 }
 
 async function importEpubFiles(files, linkedReference = null) {
@@ -395,7 +394,11 @@ async function importEpubFiles(files, linkedReference = null) {
                 coverDataUrl: linkedReference && coverBlob
                     ? await blobToDataUrl(coverBlob)
                     : "",
-                sourcePath: linkedReference?.path || existingShortcut?.sourcePath || "",
+                sourcePath:
+                    linkedReference?.path ||
+                    file.sourcePath ||
+                    existingShortcut?.sourcePath ||
+                    "",
                 sourceFileName: file.name,
                 mimeType: file.type || "application/epub+zip",
                 isShortcut: !!linkedReference,
@@ -421,19 +424,66 @@ async function importEpubFiles(files, linkedReference = null) {
             } else {
                 await saveBookToStorage(bookRecord);
             }
+            return bookRecord;
         } catch (err) {
             console.error(`Lỗi khi import file ${file.name}: `, err);
             if (linkedReference) {
                 alert(`Không thể đọc EPUB đã chọn: ${err.message}`);
             }
+            return null;
         }
     });
 
-    await Promise.all(importPromises);
+    const importedBooks = (await Promise.all(importPromises)).filter(Boolean);
 
     await renderRecentBooks();
     await renderLibraryGrid();
+    return importedBooks;
 }
+window.addEventListener("message", async (event) => {
+    if (
+        event.source !== window.parent ||
+        event.data?.action !== "import-epub-file" ||
+        !(event.data.file instanceof File)
+    ) {
+        return;
+    }
+
+    const file = event.data.file;
+    if (event.data.path) file.sourcePath = event.data.path;
+    try {
+        const existingBooks = [
+            ...(await getAllBooksFromStorage()),
+            ...getShortcuts(),
+        ];
+        const existingBook = file.sourcePath
+            ? existingBooks.find((book) => book.sourcePath === file.sourcePath)
+            : null;
+        if (existingBook) {
+            await openBookInReader(existingBook.id, existingBook);
+            return;
+        }
+
+        const importedBooks = await importEpubFiles([file]);
+        if (importedBooks.length) {
+            await openBookInReader(importedBooks[0].id, importedBooks[0]);
+        }
+    } catch (error) {
+        console.error("[EReader] Could not import external EPUB:", error);
+        alert(`Không thể mở file EPUB: ${error.message}`);
+    } finally {
+        if (event.data.requestId && window.parent && window.parent !== window) {
+            window.parent.postMessage(
+                {
+                    action: "external-file-complete",
+                    requestId: event.data.requestId,
+                },
+                "*",
+            );
+        }
+    }
+});
+
 function extractGenre(opfDoc) {
     const meta = opfDoc.querySelector("subject, dc\\:subject");
     return meta?.textContent?.trim() || "Unknown";
@@ -710,9 +760,11 @@ function attachContextMenuEvents(cardElement, book) {
     cardElement.addEventListener("pointercancel", cancelLongPress);
 }
 
-window.addEventListener("DOMContentLoaded", () => {
+window.addEventListener("DOMContentLoaded", async () => {
     initCustomContextMenu();
     applyI18n();
-    renderRecentBooks();
-    renderLibraryGrid();
+    await Promise.all([renderRecentBooks(), renderLibraryGrid()]);
+    if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ action: "ereader-ready" }, "*");
+    }
 });

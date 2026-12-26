@@ -78,6 +78,7 @@ let db,
         entSort: {},
     };
 let dbReady;
+let creatorStartup = Promise.resolve();
 function saveState() {
     try {
         localStorage.setItem(
@@ -9683,7 +9684,7 @@ async function exportCreator() {
     });
     await download(blob, slugName + ".creator");
 }
-async function importCreator(e) {
+async function importCreator(e, openAfterImport = false) {
     var file = e.target.files[0];
     if (!file) return;
     if (!window.JSZip) {
@@ -9713,6 +9714,19 @@ async function importCreator(e) {
         var data = JSON.parse(jsonText);
         if (!data.id || !data.title)
             throw new Error(tFn("creator.toast.bad_json", "JSON không hợp lệ"));
+        if (openAfterImport) {
+            const existingBook = await getBook(data.id);
+            if (existingBook) {
+                state.view = "manage";
+                state.bookId = existingBook.id;
+                state.tab = "chapters";
+                saveState();
+                toast(tFn("creator.toast.opened", "Đã mở truyện"));
+                await render();
+                e.target.value = "";
+                return;
+            }
+        }
         if (data.images) {
             var keysToLoad = Object.keys(data.images);
             for (var k of keysToLoad) {
@@ -9793,8 +9807,14 @@ async function importCreator(e) {
             }
         }
         await putBook(normalizeBook(data));
+        if (openAfterImport) {
+            state.view = "manage";
+            state.bookId = data.id;
+            state.tab = "chapters";
+            saveState();
+        }
         toast(tFn("creator.toast.imported", "Đã import"));
-        render();
+        await render();
     } catch (err) {
         alert(
             tFn("creator.toast.import_fail", "Import thất bại: ") + err.message,
@@ -12026,6 +12046,46 @@ async function creatorRefreshI18n() {
     } catch (e) {}
     creatorRefreshOpenModal();
 }
+window.addEventListener("message", (event) => {
+    if (
+        event.source !== window.parent ||
+        event.data?.action !== "import-creator-file" ||
+        !(event.data.file instanceof File)
+    ) {
+        return;
+    }
+    (async () => {
+        try {
+            await creatorStartup;
+            await importCreator(
+                {
+                    target: {
+                        files: [event.data.file],
+                        value: "",
+                    },
+                },
+                true,
+            );
+        } catch (error) {
+            console.error("[Creator] Could not import external file:", error);
+            alert(
+                tFn("creator.toast.import_fail", "Import thất bại: ") +
+                    error.message,
+            );
+        } finally {
+            if (event.data.requestId && window.parent && window.parent !== window) {
+                window.parent.postMessage(
+                    {
+                        action: "external-file-complete",
+                        requestId: event.data.requestId,
+                    },
+                    "*",
+                );
+            }
+        }
+    })();
+});
+
 creatorInitSidebar();
 if (!$("#modal").dataset.creatorCloseBound) {
     $("#modal").dataset.creatorCloseBound = "1";
@@ -12049,7 +12109,7 @@ try {
         if (lw) lw.style.display = "none";
     }
 } catch (e) {}
-(async () => {
+creatorStartup = (async () => {
     try {
         await openDB();
 
@@ -12062,6 +12122,7 @@ try {
         saveState();
 
         await render();
+        return true;
     } catch (e) {
         console.error(e);
         alert(
@@ -12070,5 +12131,11 @@ try {
                 e.message,
             ),
         );
+        return false;
     }
 })();
+creatorStartup.then((ready) => {
+    if (ready && window.parent && window.parent !== window) {
+        window.parent.postMessage({ action: "creator-ready" }, "*");
+    }
+});

@@ -19,12 +19,27 @@
         "appId": "com.tzhousensei.noveltool",
         "productName": "NovelTool",
         "afterPack": "libs/plugins/after-pack.js",
+        "fileAssociations": [
+            {
+                "ext": "creator",
+                "name": "NovelToolsCreator",
+                "description": "Novel Tools Creator project",
+                "role": "Editor"
+            },
+            {
+                "ext": "epub",
+                "name": "NovelToolsEpub",
+                "description": "EPUB eBook",
+                "role": "Viewer"
+            }
+        ],
         "files": [
             "**/*",
             "!addons/**",
             "!*.md",
             "!*.txt",
             "!*.py",
+            "!electron-installer.nsh",
             "!LICENSE",
             "!.gitignore",
             "!*.cjs"
@@ -52,7 +67,8 @@
             "allowToChangeInstallationDirectory": true,
             "installerIcon": "icon.ico",
             "uninstallerIcon": "icon.ico",
-            "uninstallDisplayName": "${productName}"
+            "uninstallDisplayName": "${productName}",
+            "include": "electron-installer.nsh"
         },
         "mac": {
             "target": "dmg",

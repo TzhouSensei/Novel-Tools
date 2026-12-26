@@ -112,6 +112,15 @@
     let isNavigating = false;
     let isGoingBack = false;
     let pendingEpubFile = null;
+    let pendingCreatorFile = null;
+    let creatorFrameReady = false;
+    let ereaderFrameReady = false;
+    let pendingLibraryEpubFile = null;
+    const pendingExternalOpenFiles = [];
+    let externalOpenInFlight = false;
+    let activeExternalRequestId = null;
+    let isInitializing = true;
+    let isSyncingUrl = false;
     let pluginModeLocked = true;
     const PLUGIN_MODE_STORAGE_KEY = "pluginModeEnabled";
     function readPluginMode() {
@@ -149,13 +158,24 @@
     }
 
     function currentRoutePath() {
-        const h = location.hash || "";
-        if (h.length > 1 && h !== "#/" && h !== "#") {
-            return routePathOrHome(h.slice(1));
+        const hash = String(window.location.hash || "").trim();
+        if (hash && hash !== "#" && hash !== "#/") {
+            let hashPath = hash.slice(1);
+            try {
+                hashPath = decodeURIComponent(hashPath);
+            } catch (error) {}
+            return routePathOrHome(hashPath);
         }
-        let p = location.pathname || "/";
-        if (BASE && p.indexOf(BASE) === 0) p = p.slice(BASE.length);
-        return routePathOrHome(p);
+        if (hash === "#/") return "";
+
+        let pathname = String(window.location.pathname || "/");
+        if (BASE && pathname.indexOf(BASE) === 0) {
+            pathname = pathname.slice(BASE.length);
+        }
+        try {
+            pathname = decodeURIComponent(pathname);
+        } catch (error) {}
+        return routePathOrHome(pathname);
     }
 
     function urlForPath(path) {
@@ -167,11 +187,17 @@
         try {
             const p = normalizePath(path);
             const url = urlForPath(p);
-            if (replace) history.replaceState({ path: p }, "", url);
-            else history.pushState({ path: p }, "", url);
+            isSyncingUrl = true;
+            if (replace) {
+                window.history.replaceState({ path: p }, "", url);
+            } else {
+                window.history.pushState({ path: p }, "", url);
+            }
             return true;
         } catch (e) {
             return false;
+        } finally {
+            isSyncingUrl = false;
         }
     }
 
@@ -784,6 +810,185 @@
         pendingEpubFile = null;
     }
 
+    function deliverPendingCreatorFile() {
+        const creatorRoute = findRoute("creator");
+        const frame = document.getElementById("toolFrame");
+        if (
+            !pendingCreatorFile ||
+            !creatorFrameReady ||
+            !frameCurrentLoaded(creatorRoute) ||
+            !frame
+        ) {
+            return;
+        }
+        try {
+            frame.contentWindow.postMessage(
+                {
+                    action: "import-creator-file",
+                    file: pendingCreatorFile,
+                    requestId: pendingCreatorFile.externalRequestId || null,
+                },
+                "*",
+            );
+            const requestId = pendingCreatorFile.externalRequestId;
+            pendingCreatorFile = null;
+            if (requestId && pendingExternalOpenFiles[0]?.requestId === requestId) {
+                pendingExternalOpenFiles.shift();
+            }
+            return true;
+        } catch (error) {
+            console.error("[spa] Could not send Creator file to iframe:", error);
+            return false;
+        }
+    }
+
+    function deliverPendingLibraryEpubFile() {
+        const libraryRoute = findRoute("ereader");
+        const frame = document.getElementById("toolFrame");
+        if (
+            !pendingLibraryEpubFile ||
+            !ereaderFrameReady ||
+            !frameCurrentLoaded(libraryRoute) ||
+            !frame
+        ) {
+            return;
+        }
+        try {
+            frame.contentWindow.postMessage(
+                {
+                    action: "import-epub-file",
+                    file: pendingLibraryEpubFile,
+                    path: pendingLibraryEpubFile.sourcePath || "",
+                    requestId: pendingLibraryEpubFile.externalRequestId || null,
+                },
+                "*",
+            );
+            const requestId = pendingLibraryEpubFile.externalRequestId;
+            pendingLibraryEpubFile = null;
+            if (requestId && pendingExternalOpenFiles[0]?.requestId === requestId) {
+                pendingExternalOpenFiles.shift();
+            }
+            return true;
+        } catch (error) {
+            console.error("[spa] Could not send EPUB file to iframe:", error);
+            return false;
+        }
+    }
+
+    function openCreatorFile(file) {
+        if (!(file instanceof File)) throw new TypeError("A Creator file is required.");
+        pendingCreatorFile = file;
+        go("creator", true);
+        deliverPendingCreatorFile();
+    }
+
+    function importEpubFile(file) {
+        if (!(file instanceof File)) throw new TypeError("An EPUB File is required.");
+        pendingLibraryEpubFile = file;
+        go("ereader", true);
+        deliverPendingLibraryEpubFile();
+    }
+
+    async function processPendingExternalOpen() {
+        if (isInitializing || externalOpenInFlight || !pendingExternalOpenFiles.length) {
+            return;
+        }
+
+        const request = pendingExternalOpenFiles[0];
+        const isCreator = request.extension === ".creator";
+        const targetRoute = findRoute(isCreator ? "creator" : "ereader");
+        const frameReady = isCreator ? creatorFrameReady : ereaderFrameReady;
+
+        if (currentRoute?.path !== targetRoute.path) {
+            go(targetRoute.path, true);
+            return;
+        }
+        if (!frameReady || !frameCurrentLoaded(targetRoute)) return;
+
+        externalOpenInFlight = true;
+        activeExternalRequestId = request.requestId;
+
+        try {
+            if (!request.file) {
+                if (!window.api?.files?.readOpenFile) {
+                    throw new Error("Electron file access is unavailable.");
+                }
+
+                const payload = await window.api.files.readOpenFile(request.path);
+                const mimeType = isCreator
+                    ? "application/zip"
+                    : "application/epub+zip";
+                request.file = new File(
+                    [payload.bytes],
+                    payload.name || request.name,
+                    { type: mimeType },
+                );
+                request.file.sourcePath = payload.path || request.path;
+                request.file.externalRequestId = request.requestId;
+            }
+
+            const stillOnTarget =
+                currentRoute?.path === targetRoute.path &&
+                (isCreator ? creatorFrameReady : ereaderFrameReady) &&
+                frameCurrentLoaded(targetRoute);
+            if (!stillOnTarget) {
+                externalOpenInFlight = false;
+                go(targetRoute.path, true);
+                return;
+            }
+
+            if (isCreator) {
+                pendingCreatorFile = request.file;
+                if (!deliverPendingCreatorFile()) {
+                    externalOpenInFlight = false;
+                    return;
+                }
+            } else {
+                pendingLibraryEpubFile = request.file;
+                if (!deliverPendingLibraryEpubFile()) {
+                    externalOpenInFlight = false;
+                    return;
+                }
+            }
+
+        } catch (error) {
+            console.error("[spa] Could not load external file into RAM:", error);
+            toast(error.message || "Could not load file.");
+            externalOpenInFlight = false;
+            activeExternalRequestId = null;
+        }
+    }
+
+    function queueExternalOpen(payload) {
+        const extension = String(payload?.extension || "").toLowerCase();
+        if (
+            !payload ||
+            typeof payload.path !== "string" ||
+            typeof payload.name !== "string" ||
+            ![".creator", ".epub"].includes(extension)
+        ) {
+            return;
+        }
+
+        const normalizedFilePath = payload.path.toLowerCase();
+        if (
+            pendingExternalOpenFiles.some(
+                (request) => request.path.toLowerCase() === normalizedFilePath,
+            )
+        ) {
+            return;
+        }
+
+        pendingExternalOpenFiles.push({
+            path: payload.path,
+            name: payload.name,
+            extension,
+            requestId: String(Date.now()) + "-" + String(pendingExternalOpenFiles.length),
+            file: null,
+        });
+        if (!isInitializing) processPendingExternalOpen();
+    }
+
     async function openEpubFile(file, path) {
         let epubFile = file;
         let epubPath = path;
@@ -907,6 +1112,8 @@
 
         if (!frameCurrentLoaded(route)) {
             isNavigating = true;
+            if (route.path === "creator") creatorFrameReady = false;
+            if (route.path === "ereader") ereaderFrameReady = false;
 
             const cleanFrame = route.frame.replace(/^\/+/, "");
             frame.src = BASE + cleanFrame;
@@ -977,6 +1184,12 @@
 
     async function init() {
         const frame = document.getElementById("toolFrame");
+
+        if (window.api?.files?.onOpenFile) {
+            window.api.files.onOpenFile((payload) => {
+                queueExternalOpen(payload);
+            });
+        }
 
         $$("[data-route]").forEach((el) => {
             el.addEventListener("click", (e) => {
@@ -1078,6 +1291,9 @@
                 if (isNavigating) {
                     isNavigating = false;
                     deliverPendingEpubFile();
+                    deliverPendingCreatorFile();
+                    deliverPendingLibraryEpubFile();
+                    processPendingExternalOpen();
                     return;
                 }
 
@@ -1102,18 +1318,63 @@
 
                     if (r) applyTopbarVisibility(r);
                     deliverPendingEpubFile();
+                    deliverPendingCreatorFile();
+                    deliverPendingLibraryEpubFile();
+                    processPendingExternalOpen();
                 } catch (e) {}
             });
         }
 
         window.addEventListener("popstate", () => {
+            if (isSyncingUrl) return;
             renderRoute(findRoute(currentRoutePath()), true);
         });
         window.addEventListener("hashchange", () => {
+            if (isSyncingUrl) return;
             renderRoute(findRoute(currentRoutePath()), true);
         });
 
         window.addEventListener("message", (e) => {
+            if (
+                e.source === frame?.contentWindow &&
+                e.data?.action === "creator-ready"
+            ) {
+                creatorFrameReady = true;
+                if (
+                    pendingExternalOpenFiles[0]?.extension === ".creator" &&
+                    currentRoute?.path !== "creator"
+                ) {
+                    go("creator", true);
+                }
+                deliverPendingCreatorFile();
+                processPendingExternalOpen();
+                return;
+            }
+            if (
+                e.source === frame?.contentWindow &&
+                e.data?.action === "ereader-ready"
+            ) {
+                ereaderFrameReady = true;
+                if (
+                    pendingExternalOpenFiles[0]?.extension === ".epub" &&
+                    currentRoute?.path !== "ereader"
+                ) {
+                    go("ereader", true);
+                }
+                deliverPendingLibraryEpubFile();
+                processPendingExternalOpen();
+                return;
+            }
+            if (
+                e.source === frame?.contentWindow &&
+                e.data?.action === "external-file-complete" &&
+                e.data.requestId === activeExternalRequestId
+            ) {
+                externalOpenInFlight = false;
+                activeExternalRequestId = null;
+                processPendingExternalOpen();
+                return;
+            }
             if (
                 e.source === frame?.contentWindow &&
                 e.data &&
@@ -1135,6 +1396,8 @@
             go,
             back: goBack,
             openEpubFile,
+            openCreatorFile,
+            importEpubFile,
             toast,
             isPluginModeEnabled: () => pluginMode,
             setPluginModeLocked,
@@ -1144,10 +1407,39 @@
             loadPluginRoutes,
         };
 
+        if (window.api?.files?.consumeOpenFiles) {
+            try {
+                const startupFiles = await window.api.files.consumeOpenFiles();
+                if (Array.isArray(startupFiles)) {
+                    startupFiles.forEach(queueExternalOpen);
+                }
+            } catch (error) {
+                console.error(
+                    "[spa] Could not consume startup files from Electron:",
+                    error,
+                );
+            }
+        }
+
         const reloadRoute = routeForReload(currentRoutePath());
-        go(reloadRoute ? reloadRoute.path : "", false);
+        const externalRoute =
+            pendingExternalOpenFiles[0]?.extension === ".creator"
+                ? findRoute("creator")
+                : pendingExternalOpenFiles[0]?.extension === ".epub"
+                  ? findRoute("ereader")
+                  : null;
+        go(
+            externalRoute
+                ? externalRoute.path
+                : reloadRoute
+                  ? reloadRoute.path
+                  : "",
+            false,
+        );
         if (currentRoute) syncUrl(currentRoute.path, true);
         applyShellI18n();
+        isInitializing = false;
+        processPendingExternalOpen();
     }
 
     if (document.readyState === "loading") {

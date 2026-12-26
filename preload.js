@@ -2,6 +2,17 @@ const { contextBridge, ipcRenderer } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
+const pendingOpenFiles = [];
+let openFileCallback = null;
+
+ipcRenderer.on("app:open-file", (_event, payload) => {
+    if (typeof openFileCallback === "function") {
+        openFileCallback(payload);
+    } else {
+        pendingOpenFiles.push(payload);
+    }
+});
+
 contextBridge.exposeInMainWorld("api", {
     readFile: (filePath) => {
         return fs.readFileSync(filePath, "utf-8");
@@ -45,5 +56,20 @@ contextBridge.exposeInMainWorld("api", {
         read: (filePath) => ipcRenderer.invoke("books:read", filePath),
         write: (filePath, bytes) =>
             ipcRenderer.invoke("books:write", filePath, bytes),
+    }),
+
+    files: Object.freeze({
+        consumeOpenFiles: () => ipcRenderer.invoke("app:consume-open-files"),
+        readOpenFile: (filePath) => ipcRenderer.invoke("app:read-open-file", filePath),
+        onOpenFile: (callback) => {
+            if (typeof callback !== "function") return () => {};
+            openFileCallback = callback;
+            while (pendingOpenFiles.length) {
+                openFileCallback(pendingOpenFiles.shift());
+            }
+            return () => {
+                if (openFileCallback === callback) openFileCallback = null;
+            };
+        },
     }),
 });
