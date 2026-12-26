@@ -1,45 +1,50 @@
-const overrideableFunctions = new WeakSet();
+(function (global) {
+    "use strict";
 
-export function createOverrideable(original) {
-    if (typeof original !== "function") {
-        throw new TypeError("The original implementation must be a function.");
-    }
+    const controllerMap = new WeakMap();
 
-    const overrides = [];
-    let invoking = false;
-
-    function callable(...args) {
-        if (invoking) {
-            throw new RangeError(
-                "Synchronous recursive calls to an overrideable function are not allowed.",
-            );
+    function createOverrideable(original) {
+        if (typeof original !== "function") {
+            throw new TypeError("The original implementation must be a function.");
         }
 
-        const override = overrides[overrides.length - 1];
-        invoking = true;
-        try {
-            if (override && override.withOriginal) {
-                return Reflect.apply(override.implementation, this, [
-                    original,
-                    ...args,
-                ]);
+        const overrides = [];
+        let invoking = false;
+
+        function callable(...args) {
+            if (invoking) {
+                throw new RangeError(
+                    "Synchronous recursive calls to an overrideable function are not allowed.",
+                );
             }
-            return Reflect.apply(
-                override ? override.implementation : original,
-                this,
-                args,
-            );
-        } finally {
-            invoking = false;
-        }
-    }
 
-    Object.defineProperties(callable, {
-        name: { value: original.name, configurable: true },
-        length: { value: original.length, configurable: true },
-        original: { value: original },
-        override: {
-            value(implementation, options = {}) {
+            const override = overrides[overrides.length - 1];
+            invoking = true;
+            try {
+                if (override && override.withOriginal) {
+                    return Reflect.apply(override.implementation, this, [
+                        original,
+                        ...args,
+                    ]);
+                }
+                return Reflect.apply(
+                    override ? override.implementation : original,
+                    this,
+                    args,
+                );
+            } finally {
+                invoking = false;
+            }
+        }
+
+        Object.defineProperties(callable, {
+            name: { value: original.name, configurable: true },
+            length: { value: original.length, configurable: true },
+        });
+
+        const controller = Object.freeze({
+            original,
+            override(implementation, options = {}) {
                 if (
                     typeof implementation !== "function" ||
                     implementation === callable
@@ -51,7 +56,7 @@ export function createOverrideable(original) {
                 if (
                     options === null ||
                     typeof options !== "object" ||
-                    (Object.hasOwn(options, "withOriginal") &&
+                    (Object.prototype.hasOwnProperty.call(options, "withOriginal") &&
                         typeof options.withOriginal !== "boolean")
                 ) {
                     throw new TypeError("Override options must be an object.");
@@ -70,19 +75,31 @@ export function createOverrideable(original) {
                     return true;
                 };
             },
-        },
-        restore: {
-            value() {
+            restore() {
                 overrides.length = 0;
-                return callable;
             },
-        },
+        });
+
+        controllerMap.set(callable, controller);
+        return callable;
+    }
+
+    function isOverrideable(value) {
+        return typeof value === "function" && controllerMap.has(value);
+    }
+
+    let bridgeClaimed = false;
+    function claimBridgeController() {
+        if (bridgeClaimed) {
+            throw new Error("Bridge controller has already been claimed.");
+        }
+        bridgeClaimed = true;
+        return (target) => controllerMap.get(target) || null;
+    }
+
+    global.OverrideKit = Object.freeze({
+        createOverrideable,
+        isOverrideable,
+        __claimBridgeController: claimBridgeController,
     });
-
-    overrideableFunctions.add(callable);
-    return callable;
-}
-
-export function isOverrideable(value) {
-    return typeof value === "function" && overrideableFunctions.has(value);
-}
+})(typeof window !== "undefined" ? window : globalThis);

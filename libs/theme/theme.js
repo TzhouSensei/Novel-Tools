@@ -1,446 +1,404 @@
 (function () {
     "use strict";
 
-    var STORAGE_KEY = "reader-theme";
-    var LEVEL_STORAGE_KEY = "reader-theme-level";
+    var STORAGE_KEY = "novel-tools-theme";
+    var LEVEL_STORAGE_KEY = "novel-tools-theme-level";
     var CHANNEL_NAME = "novel-tools-theme";
-    var THEME_SCRIPT_URL =
-        document.currentScript && document.currentScript.src
-            ? document.currentScript.src
-            : "";
+
     var THEMES = [
+        "",
         "dark",
         "deep",
-        "anias",
-        "ruby",
-        "navajo",
-        "khaki",
-        "dark_neon",
-        "mint",
-        "sakura",
-        "lavender",
-        "mocha",
         "ocean",
-        "ember",
-        "universe",
-        "frost_land",
-        "heaven_moon",
-        "bagua_field",
-        "dark_fantasy",
-        "guild_lobby",
-        "old_structure_ancient_china",
-        "old_structure_modern_western",
-        "old_structure_ancient_western",
-        "old_babel",
-        "black_beacon",
-        "bamboo_forest",
+        "forest",
+        "sunset",
+        "sakura",
+        "sepia",
+        "noir",
+        "cyber",
+        "nord",
+        "dracula",
+        "solarized-light",
+        "solarized-dark",
+        "monokai",
+        "gruvbox",
+        "catppuccin",
+        "mint",
+        "lavender",
+        "coffee",
+        "rose-pine",
+        "tokyo-night",
+        "everforest",
+        "kanagawa",
+        "ancient-china",
+        "old-babel",
+        "dark-fantasy",
+        "bagua-field",
         "pixelated",
     ];
-    var IMAGE_THEMES = {
-        deep: "deep",
-        anias: "anias",
-        ruby: "ruby",
-        navajo: "navajo",
-        khaki: "khaki",
-        dark_neon: "neon",
-        mint: "mint",
-        sakura: "sakura",
-        lavender: "lavender",
-        mocha: "mocha",
-        ocean: "ocean",
-        ember: "ember",
-        universe: "universe",
-        frost_land: "frost",
-        heaven_moon: "heaven",
-        bagua_field: "bagua",
-        dark_fantasy: "fantasy",
-        guild_lobby: "guild",
-        old_structure_ancient_china: "china",
-        old_structure_modern_western: "modern",
-        old_structure_ancient_western: "ancient",
-        old_babel: "babel",
-        black_beacon: "beacon",
-        bamboo_forest: "bamboo",
-        pixelated: "pixelated",
-    };
+
     var DARK_THEMES = [
         "dark",
         "deep",
-        "dark_neon",
-        "ruby",
         "ocean",
-        "ember",
-        "universe",
-        "heaven_moon",
-        "dark_fantasy",
-        "black_beacon",
+        "forest",
+        "sunset",
+        "noir",
+        "cyber",
+        "nord",
+        "dracula",
+        "solarized-dark",
+        "monokai",
+        "gruvbox",
+        "catppuccin",
+        "coffee",
+        "rose-pine",
+        "tokyo-night",
+        "everforest",
+        "kanagawa",
+        "old-babel",
+        "dark-fantasy",
+        "bagua-field",
         "pixelated",
-        "bagua_field",
-        "guild_lobby",
-        "old_structure_ancient_china",
-        "old_structure_modern_western",
-        "old_structure_ancient_western",
-        "old_babel",
     ];
+
     var THEME_LABELS = {
-        dark: "🌙 Dark",
-        deep: "🕳 Deep",
-        anias: "🍂 Anias",
-        ruby: "💎 Ruby",
-        navajo: "🏜 Navajo",
-        khaki: "🌾 Khaki",
-        dark_neon: "🌌 Dark Neon",
-        mint: "🌿 Mint",
-        sakura: "🌸 Sakura",
-        lavender: "💜 Lavender",
-        mocha: "☕ Mocha",
-        ocean: "🌊 Ocean",
-        ember: "🔥 Ember",
-        universe: "🪐 Universe",
-        frost_land: "❄️ Frost Land",
-        heaven_moon: "🌕 Heaven Moon",
-        bagua_field: "☯ Bagua Field",
-        dark_fantasy: "🧙 Dark Fantasy",
-        guild_lobby: "⚒ Guild Lobby",
-        old_structure_ancient_china: "🏯 Old Structure (Ancient China)",
-        old_structure_modern_western: "🏛 Old Structure (Modern Western)",
-        old_structure_ancient_western: "🏛 Old Structure (Ancient Western)",
-        old_babel: "🗼 Old Babel",
-        black_beacon: "🗼 Black Beacon",
-        bamboo_forest: "🎋 Bamboo Forest",
-        pixelated: "👾 Pixelated",
+        "": "Default",
+        dark: "Dark",
+        deep: "Deep",
+        ocean: "Ocean",
+        forest: "Forest",
+        sunset: "Sunset",
+        sakura: "Sakura",
+        sepia: "Sepia",
+        noir: "Noir",
+        cyber: "Cyber",
+        nord: "Nord",
+        dracula: "Dracula",
+        "solarized-light": "Solarized Light",
+        "solarized-dark": "Solarized Dark",
+        monokai: "Monokai",
+        gruvbox: "Gruvbox",
+        catppuccin: "Catppuccin",
+        mint: "Mint",
+        lavender: "Lavender",
+        coffee: "Coffee",
+        "rose-pine": "Rosé Pine",
+        "tokyo-night": "Tokyo Night",
+        everforest: "Everforest",
+        kanagawa: "Kanagawa",
+        "ancient-china": "Ancient China",
+        "old-babel": "Old Babel",
+        "dark-fantasy": "Dark Fantasy",
+        "bagua-field": "Bagua Field",
+        pixelated: "Pixelated",
     };
 
+    var IMAGE_THEMES = {
+        "ancient-china": "ancient_china",
+        "old-babel": "old_babel",
+        "dark-fantasy": "dark_fantasy",
+        "bagua-field": "bagua_field",
+        pixelated: "pixelated",
+    };
+
+    var CUSTOM_THEMES = {};
     var listeners = [];
+    var channel = null;
 
-    var levelTransitionTimer = null;
-
-    var broadcast = null;
     try {
         if (typeof BroadcastChannel !== "undefined") {
-            broadcast = new BroadcastChannel(CHANNEL_NAME);
+            channel = new BroadcastChannel(CHANNEL_NAME);
         }
-    } catch (e) {
-        broadcast = null;
+    } catch (e) {}
+
+    function sanitizeCssId(id) {
+        return String(id || "")
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, "_");
     }
 
-    function normalizeTheme(value) {
-        return THEMES.indexOf(value) !== -1 ? value : "";
+    function buildThemeCssText(id, spec) {
+        var vars = spec.variables || {};
+        var lines = [];
+        for (var key in vars) {
+            if (!Object.prototype.hasOwnProperty.call(vars, key)) continue;
+            if (!/^--[a-z0-9-]+$/i.test(key)) continue;
+            var val = String(vars[key]).replace(/[;{}<>]/g, "");
+            lines.push("    " + key + ": " + val + ";");
+        }
+        if (spec.isDark) {
+            lines.push("    color-scheme: dark;");
+        }
+        return (
+            ":root." + id + ",\nbody." + id + " {\n" + lines.join("\n") + "\n}"
+        );
     }
 
     function getTheme() {
-        var saved = "";
         try {
-            saved = localStorage.getItem(STORAGE_KEY) || "";
+            var saved = localStorage.getItem(STORAGE_KEY);
+            if (saved !== null && THEMES.indexOf(saved) !== -1) {
+                return saved;
+            }
         } catch (e) {}
-        return normalizeTheme(saved);
+        return "";
     }
 
     function getLevel() {
-        var saved = "";
         try {
-            saved = localStorage.getItem(LEVEL_STORAGE_KEY) || "";
+            var saved = localStorage.getItem(LEVEL_STORAGE_KEY);
+            if (saved === "image" || saved === "minimal") {
+                return saved;
+            }
         } catch (e) {}
-        return saved === "image" ? "image" : "minimal";
+        return "minimal";
     }
 
     function hasImage(theme) {
-        return theme && IMAGE_THEMES[theme] !== undefined;
+        return Object.prototype.hasOwnProperty.call(IMAGE_THEMES, theme);
+    }
+
+    function getBaseAssetsPath() {
+        var scripts = document.getElementsByTagName("script");
+        for (var i = 0; i < scripts.length; i++) {
+            var src = scripts[i].getAttribute("src") || "";
+            var idx = src.indexOf("theme.js");
+            if (idx !== -1) {
+                return src.slice(0, idx) + "assets/";
+            }
+        }
+        return "theme/assets/";
     }
 
     function getImagePath(theme) {
         var prefix = IMAGE_THEMES[theme];
         if (!prefix) return null;
-        var suffix =
-            window.innerWidth < window.innerHeight ? "mobile" : "desktop";
-        var file = prefix + "-" + suffix + ".jpg";
-        if (prefix === "khaki" && suffix === "desktop") {
-            file = "khaki-destop.jpg";
+        if (prefix.indexOf("__custom__:") === 0) {
+            return prefix.slice("__custom__:".length);
         }
-        var base = THEME_SCRIPT_URL
-            ? new URL(".", THEME_SCRIPT_URL).href
-            : new URL("libs/theme/", document.baseURI).href;
-        return new URL(file, base).href;
+        var isMobile = window.innerWidth <= 768;
+        var suffix = isMobile ? "_mobile.webp" : "_desktop.webp";
+        return getBaseAssetsPath() + prefix + suffix;
     }
 
-    function updateThemeColor(theme) {
-        var meta = document.querySelector('meta[name="theme-color"]');
-        if (!meta) {
-            meta = document.createElement("meta");
-            meta.setAttribute("name", "theme-color");
-            (document.head || document.documentElement).appendChild(meta);
+    function updateBackgroundImage(theme, level) {
+        var root = document.documentElement;
+        var body = document.body;
+        if (level !== "image" || !hasImage(theme)) {
+            root.classList.remove("theme-has-image");
+            if (body) body.classList.remove("theme-has-image");
+            root.style.removeProperty("--theme-bg-image");
+            return;
         }
-        meta.setAttribute(
-            "content",
-            DARK_THEMES.indexOf(theme) !== -1 ? "#1b1b1b" : "#f5f7fa",
-        );
+
+        var path = getImagePath(theme);
+        if (!path) return;
+
+        var img = new Image();
+        img.onload = function () {
+            if (getTheme() !== theme || getLevel() !== "image") return;
+            root.style.setProperty("--theme-bg-image", 'url("' + path + '")');
+            root.classList.add("theme-has-image");
+            if (body) body.classList.add("theme-has-image");
+        };
+        img.src = path;
     }
 
     function syncSelects(theme) {
         var selects = document.querySelectorAll("select#themeSelect");
         for (var i = 0; i < selects.length; i++) {
-            selects[i].value = theme;
+            ensureOptions(selects[i]);
+            if (selects[i].value !== theme) {
+                selects[i].value = theme;
+            }
         }
     }
 
-    function applyTheme(theme, opts) {
-        opts = opts || {};
-        var valid = normalizeTheme(theme);
-
-        function run() {
-            return applyThemeState(valid, opts);
-        }
-
-        if (
-            opts.animate !== false &&
-            document.readyState !== "loading" &&
-            typeof document.startViewTransition === "function" &&
-            !prefersReducedMotion()
-        ) {
-            var transition = document.startViewTransition(run);
-            transition.finished.catch(function () {});
-            return transition.finished;
-        }
-
-        return run();
-    }
-
-    function applyThemeState(valid, opts) {
+    function applyTheme(theme, options) {
+        options = options || {};
+        var validTheme = THEMES.indexOf(theme) !== -1 ? theme : "";
+        var level = getLevel();
         var root = document.documentElement;
         var body = document.body;
-        var i;
 
-        if (root) {
-            for (i = 0; i < THEMES.length; i++)
-                root.classList.remove(THEMES[i]);
-            if (valid) root.classList.add(valid);
-        }
-
-        if (body) {
-            for (i = 0; i < THEMES.length; i++)
-                body.classList.remove(THEMES[i]);
-            if (valid) body.classList.add(valid);
-        }
-
-        return applyThemeLevel(valid).then(function () {
-            syncSelects(valid);
-            updateLevelSelects(valid);
-            updateLevelSelectVisibility(valid);
-            updateThemeColor(valid);
-
-            if (opts.persist) {
-                try {
-                    if (valid) localStorage.setItem(STORAGE_KEY, valid);
-                    else localStorage.removeItem(STORAGE_KEY);
-                } catch (e) {}
+        var applyDom = function () {
+            for (var i = 0; i < THEMES.length; i++) {
+                var t = THEMES[i];
+                if (!t) continue;
+                root.classList.remove(t);
+                if (body) body.classList.remove(t);
             }
 
-            if (opts.broadcast && broadcast) {
-                try {
-                    broadcast.postMessage(valid);
-                } catch (e) {}
+            if (validTheme) {
+                root.classList.add(validTheme);
+                if (body) body.classList.add(validTheme);
             }
 
-            for (i = 0; i < listeners.length; i++) {
-                try {
-                    listeners[i](valid);
-                } catch (e) {}
-            }
-        });
-    }
+            var isDark = DARK_THEMES.indexOf(validTheme) !== -1;
+            root.classList.toggle("theme-dark", isDark);
+            if (body) body.classList.toggle("theme-dark", isDark);
 
-    function prefersReducedMotion() {
-        return (
-            typeof window.matchMedia === "function" &&
-            window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        );
-    }
+            updateBackgroundImage(validTheme, level);
+            syncSelects(validTheme);
+        };
 
-    function clearLevelTransition() {
-        if (levelTransitionTimer) {
-            clearTimeout(levelTransitionTimer);
-            levelTransitionTimer = null;
+        if (
+            options.animate &&
+            typeof document.startViewTransition === "function" &&
+            !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+            document.startViewTransition(applyDom);
+        } else {
+            applyDom();
+        }
+
+        if (options.persist) {
+            try {
+                localStorage.setItem(STORAGE_KEY, validTheme);
+            } catch (e) {}
+        }
+
+        if (options.broadcast && channel) {
+            try {
+                channel.postMessage({ theme: validTheme, level: level });
+            } catch (e) {}
+        }
+
+        for (var j = 0; j < listeners.length; j++) {
+            try {
+                listeners[j](validTheme, level);
+            } catch (e) {}
         }
     }
 
-    function fadeInThemeImage(body, path) {
-        body.style.setProperty("--theme-image-url", 'url("' + path + '")');
-        body.classList.add("theme-image");
-    }
-
-    function fadeOutThemeImage(body, done) {
-        body.classList.remove("theme-image");
-        body.classList.remove("theme-image-visible");
-        body.style.removeProperty("--theme-image-url");
-        body.style.removeProperty("background-image");
-        done();
-    }
-
-    function removeThemeImage(body) {
-        body.classList.remove("theme-image");
-        body.classList.remove("theme-image-visible");
-        body.style.removeProperty("--theme-image-url");
-        body.style.removeProperty("background-image");
-    }
-
-    function applyThemeLevel(theme) {
-        var body = document.body;
-        if (!body) return Promise.resolve();
-
-        var showImage = hasImage(theme) && getLevel() === "image";
-        var path = showImage ? getImagePath(theme) : null;
-        clearLevelTransition();
-
-        if (showImage && path) {
-            return new Promise(function (resolve) {
-                var preload = new Image();
-
-                function finish() {
-                    if (getImagePath(getTheme()) !== path) {
-                        resolve();
-                        return;
-                    }
-                    if (!(hasImage(getTheme()) && getLevel() === "image")) {
-                        resolve();
-                        return;
-                    }
-                    fadeInThemeImage(body, path);
-                    resolve();
-                }
-
-                preload.onload = finish;
-                preload.onerror = finish;
-                preload.src = path;
-            });
+    function ensureOptions(selectEl) {
+        if (!selectEl) return;
+        var existing = {};
+        for (var i = 0; i < selectEl.options.length; i++) {
+            existing[selectEl.options[i].value] = true;
         }
-
-        if (body.classList.contains("theme-image")) {
-            fadeOutThemeImage(body, function () {
-                var current = document.body;
-                if (!current) return;
-                if (hasImage(getTheme()) && getLevel() === "image") return;
-                removeThemeImage(current);
-            });
-            return Promise.resolve();
-        }
-
-        removeThemeImage(body);
-        return Promise.resolve();
-    }
-
-    function updateLevelSelects(theme) {
-        var selects = document.querySelectorAll("select#themeLevelSelect");
-        for (var i = 0; i < selects.length; i++) {
-            selects[i].value = getLevel();
-        }
-    }
-
-    function updateLevelSelectVisibility(theme) {
-        var containers = document.querySelectorAll(".theme-level-container");
-        for (var i = 0; i < containers.length; i++) {
-            var show = hasImage(theme);
-            containers[i].style.display = show ? "" : "none";
-        }
-    }
-
-    function bindLevelSelects() {
-        var selects = document.querySelectorAll("select#themeLevelSelect");
-        for (var i = 0; i < selects.length; i++) {
-            var select = selects[i];
-            if (select.__novelLevelBound) continue;
-            select.__novelLevelBound = true;
-            select.value = getLevel();
-            select.addEventListener("change", function () {
-                var level = this.value === "image" ? "image" : "minimal";
-                try {
-                    localStorage.setItem(LEVEL_STORAGE_KEY, level);
-                } catch (e) {}
-                applyTheme(getTheme());
-            });
-        }
-    }
-
-    function ensureOptions(select) {
-        var have = {};
-        for (var i = 0; i < select.options.length; i++) {
-            have[select.options[i].value] = true;
-        }
-        if (!have[""]) {
-            var def = document.createElement("option");
-            def.value = "";
-            def.textContent = "🎨 Default";
-            select.insertBefore(def, select.firstChild);
-        }
-        for (var t = 0; t < THEMES.length; t++) {
-            var name = THEMES[t];
-            if (have[name]) continue;
+        for (var j = 0; j < THEMES.length; j++) {
+            var id = THEMES[j];
+            if (existing[id]) continue;
             var opt = document.createElement("option");
-            opt.value = name;
-            opt.textContent = THEME_LABELS[name] || name;
-            select.appendChild(opt);
+            opt.value = id;
+            opt.textContent = THEME_LABELS[id] || id;
+            selectEl.appendChild(opt);
         }
     }
 
-    function bindSelects() {
+    function registerCustomTheme(rawId, spec) {
+        var id = sanitizeCssId(rawId);
+        if (!id || !spec || typeof spec !== "object") {
+            throw new Error("[NovelTheme] Invalid custom theme specification.");
+        }
+        if (THEMES.indexOf(id) !== -1 && !CUSTOM_THEMES[id]) {
+            throw new Error(
+                "[NovelTheme] Cannot overwrite built-in theme: " + id,
+            );
+        }
+
+        unregisterCustomTheme(id);
+
+        var styleEl = document.createElement("style");
+        styleEl.setAttribute("data-novel-custom-theme", id);
+        styleEl.textContent = buildThemeCssText(id, spec);
+        (document.head || document.documentElement).appendChild(styleEl);
+
+        THEMES.push(id);
+        THEME_LABELS[id] = String(spec.label || id);
+        if (spec.isDark) {
+            DARK_THEMES.push(id);
+        }
+        if (spec.imageUrl) {
+            IMAGE_THEMES[id] = "__custom__:" + String(spec.imageUrl);
+        }
+
+        CUSTOM_THEMES[id] = { styleEl: styleEl };
+
         var selects = document.querySelectorAll("select#themeSelect");
         for (var i = 0; i < selects.length; i++) {
-            var select = selects[i];
-            if (select.__novelThemeBound) continue;
-            select.__novelThemeBound = true;
-            ensureOptions(select);
-            select.value = getTheme();
-            select.addEventListener("change", function () {
-                applyTheme(this.value, { persist: true, broadcast: true });
-            });
+            ensureOptions(selects[i]);
         }
-    }
 
-    applyTheme(getTheme(), { animate: false });
-
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", function () {
-            applyTheme(getTheme(), { animate: false });
-            bindSelects();
-            bindLevelSelects();
-        });
-    } else {
-        bindSelects();
-        bindLevelSelects();
-    }
-
-    if (broadcast) {
-        broadcast.onmessage = function (event) {
-            if (typeof event.data === "string") {
-                applyTheme(event.data, { persist: true });
-            }
+        return function unregister() {
+            unregisterCustomTheme(id);
         };
     }
 
-    window.addEventListener("storage", function (e) {
-        if (e.key === STORAGE_KEY) {
-            applyTheme(e.newValue || "");
-        }
-        if (e.key === LEVEL_STORAGE_KEY) {
-            applyTheme(getTheme());
-        }
-    });
+    function unregisterCustomTheme(rawId) {
+        var id = sanitizeCssId(rawId);
+        var entry = CUSTOM_THEMES[id];
+        if (!entry) return;
 
-    var resizeTimer = null;
-    window.addEventListener("resize", function () {
-        if (resizeTimer) clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(function () {
-            var body = document.body;
-            if (body && body.classList.contains("theme-image")) {
-                applyTheme(getTheme());
+        if (entry.styleEl && entry.styleEl.parentNode) {
+            entry.styleEl.parentNode.removeChild(entry.styleEl);
+        }
+        delete CUSTOM_THEMES[id];
+
+        var idx = THEMES.indexOf(id);
+        if (idx !== -1) THEMES.splice(idx, 1);
+        var darkIdx = DARK_THEMES.indexOf(id);
+        if (darkIdx !== -1) DARK_THEMES.splice(darkIdx, 1);
+        delete THEME_LABELS[id];
+        delete IMAGE_THEMES[id];
+        var selects = document.querySelectorAll("select#themeSelect");
+        for (var i = 0; i < selects.length; i++) {
+            var opt = selects[i].querySelector('option[value="' + id + '"]');
+            if (opt) opt.remove();
+        }
+        if (getTheme() === id) {
+            applyTheme("", { persist: true, broadcast: true });
+        }
+    }
+    if (channel) {
+        channel.onmessage = function (ev) {
+            if (ev && ev.data && typeof ev.data.theme === "string") {
+                applyTheme(ev.data.theme, { persist: false, broadcast: false });
             }
-        }, 200);
+        };
+    }
+    window.addEventListener("storage", function (ev) {
+        if (ev.key === STORAGE_KEY || ev.key === LEVEL_STORAGE_KEY) {
+            applyTheme(getTheme(), { persist: false, broadcast: false });
+        }
     });
-
+    window.addEventListener("resize", function () {
+        var current = getTheme();
+        if (getLevel() === "image" && hasImage(current)) {
+            updateBackgroundImage(current, "image");
+        }
+    });
+    function init() {
+        var current = getTheme();
+        applyTheme(current, { persist: false, broadcast: false });
+        var selects = document.querySelectorAll("select#themeSelect");
+        for (var i = 0; i < selects.length; i++) {
+            selects[i].addEventListener("change", function (e) {
+                applyTheme(e.target.value, {
+                    persist: true,
+                    broadcast: true,
+                    animate: true,
+                });
+            });
+        }
+    }
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", init);
+    } else {
+        init();
+    }
     window.NovelTheme = {
         THEMES: THEMES,
         get: getTheme,
         set: function (theme) {
-            applyTheme(theme, { persist: true, broadcast: true });
+            applyTheme(theme, {
+                persist: true,
+                broadcast: true,
+                animate: true,
+            });
         },
         onChange: function (fn) {
             if (typeof fn === "function") listeners.push(fn);
@@ -451,8 +409,10 @@
             try {
                 localStorage.setItem(LEVEL_STORAGE_KEY, v);
             } catch (e) {}
-            applyTheme(getTheme());
+            applyTheme(getTheme(), { persist: false, broadcast: true });
         },
         hasImage: hasImage,
+        registerTheme: registerCustomTheme,
+        unregisterTheme: unregisterCustomTheme,
     };
 })();
